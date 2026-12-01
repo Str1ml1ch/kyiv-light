@@ -15,6 +15,10 @@ On Windows PowerShell, use `npm.cmd install` and `npm.cmd start` if script execu
 
 Open the QR code in Expo Go on an Android phone, or use the Expo Go camera on iOS. The phone and computer should be on the same network. Press `a` for an Android emulator or `i` for an iOS simulator (the iOS simulator requires macOS and Xcode). Use `npm test` for schedule parsing tests.
 
+## Web version (works with the computer off)
+
+Every push to `main` builds the web version (`npx expo export --platform web`) and publishes it to GitHub Pages at https://str1ml1ch.github.io/kyiv-light/ through [.github/workflows/deploy.yml](.github/workflows/deploy.yml). On an iPhone, open the link in Safari, tap Share, then **Add to Home Screen**. Favorites and the last group are stored in the browser on that device.
+
 ## Data and limitations
 
 The app requests the Kyiv region JSON from the independent [outage-data-ua mirror](https://github.com/Baskerville42/outage-data-ua) every 10 seconds while it is open and active, and refreshes immediately after returning to the foreground. The mirror collects data from the public DTEK website; the app does **not** call DTEK directly. DTEK's website uses bot protection, and the mirror, GitHub, or network caches may update less often than the app checks. Failed requests leave the last successful data visible with a warning; the mirror's own failure status is also shown.
