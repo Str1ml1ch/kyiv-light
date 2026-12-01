@@ -1,0 +1,91 @@
+const TIME_ZONE = 'Europe/Kyiv';
+const GROUPS = ['1.1', '1.2', '2.1', '2.2', '3.1', '3.2', '4.1', '4.2', '5.1', '5.2', '6.1', '6.2'];
+const STATES = {
+  yes: ['on', 'on'],
+  no: ['off', 'off'],
+  maybe: ['maybe', 'maybe'],
+  first: ['off', 'on'],
+  second: ['on', 'off'],
+  mfirst: ['maybe', 'on'],
+  msecond: ['on', 'maybe'],
+};
+
+function halves(value) {
+  return Object.prototype.hasOwnProperty.call(STATES, value)
+    ? STATES[value]
+    : ['unknown', 'unknown'];
+}
+
+function kyivParts(date) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return {
+    date: `${values.year}-${values.month}-${values.day}`,
+    hour: Number(values.hour),
+    minute: Number(values.minute),
+  };
+}
+
+function formatTime(slot) {
+  return `${String(Math.floor(slot / 2)).padStart(2, '0')}:${slot % 2 ? '30' : '00'}`;
+}
+
+function intervals(day) {
+  const slots = [];
+  for (let hour = 1; hour <= 24; hour++) {
+    slots.push(...halves(day[String(hour)]));
+  }
+  const result = [];
+  let start = 0;
+  for (let i = 1; i <= slots.length; i++) {
+    if (i === slots.length || slots[i] !== slots[start]) {
+      result.push({ state: slots[start], start, end: i });
+      start = i;
+    }
+  }
+  return result;
+}
+
+function parseSchedule(payload) {
+  if (!payload || typeof payload !== 'object' ||
+      !payload.fact || typeof payload.fact !== 'object' ||
+      !payload.fact.data || typeof payload.fact.data !== 'object' ||
+      Array.isArray(payload.fact.data)) {
+    throw new Error('Невідомий формат даних графіка.');
+  }
+  const days = Object.entries(payload.fact.data).map(([timestamp, groups]) => {
+    const seconds = Number(timestamp);
+    if (!Number.isFinite(seconds) || !timestamp.trim() ||
+        !groups || typeof groups !== 'object' || Array.isArray(groups)) {
+      throw new Error('Невідомий формат дня графіка.');
+    }
+    const date = new Date(seconds * 1000);
+    if (Number.isNaN(date.getTime())) throw new Error('Неправильна дата графіка.');
+    return { date: kyivParts(date).date, timestamp: seconds, groups };
+  }).sort((a, b) => a.timestamp - b.timestamp);
+  return {
+    days,
+    updated: typeof payload.fact.update === 'string' ? payload.fact.update :
+      typeof payload.fact.updateFact === 'string' ? payload.fact.updateFact : null,
+    mirrorUpdated: typeof payload.lastUpdated === 'string' ? payload.lastUpdated : null,
+    attention: typeof payload.attention?.text === 'string' ? payload.attention.text : null,
+    sourceError: payload.lastUpdateStatus?.ok === false
+      ? 'Джерелу не вдалося оновити дані ДТЕК. Графік може бути застарілим.'
+      : null,
+  };
+}
+
+function getGroupDay(day, group) {
+  const value = day?.groups?.[`GPV${group}`];
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
+
+module.exports = { GROUPS, halves, kyivParts, formatTime, intervals, parseSchedule, getGroupDay };

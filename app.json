@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "Kyiv Region Light",
+    "slug": "kyiv-region-light",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#080d19",
+    "experiments": {
+      "baseUrl": "/kyiv-light"
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "name": "Графік світла",
+      "shortName": "Світло",
+      "lang": "uk",
+      "backgroundColor": "#080d19",
+      "themeColor": "#080d19"
+    },
+    "android": {
+      "package": "com.kyivregion.lightmonitor"
+    },
+    "ios": {
+      "bundleIdentifier": "com.kyivregion.lightmonitor"
+    }
+  }
+}

@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Відключення світла — Київщина, група 6.1</title>
+<style>
+  body { font-family: system-ui, sans-serif; background:#111827; color:#e5e7eb; margin:0; padding:16px; }
+  main { max-width:760px; margin:auto; }
+  h1 { font-size:1.3rem; margin:0 0 4px; }
+  .meta { color:#9ca3af; font-size:.85rem; margin-bottom:12px; }
+  .status { padding:14px; border-radius:10px; font-size:1.1rem; margin:12px 0; }
+  .on { background:#14532d; } .off { background:#7f1d1d; } .maybe { background:#78350f; }
+  h2 { font-size:1.05rem; margin:20px 0 8px; }
+  .grid { display:grid; grid-template-columns:repeat(12,1fr); gap:4px; }
+  .h { border-radius:6px; padding:6px 0; text-align:center; font-size:.75rem; position:relative; overflow:hidden; background:#16a34a; color:#fff; }
+  .h.now { outline:2px solid #fff; }
+  .h .a, .h .b { position:absolute; top:0; bottom:0; width:50%; }
+  .h .a { left:0; } .h .b { right:0; }
+  .h span { position:relative; }
+  .off-c { background:#dc2626; } .maybe-c { background:#d97706; } .on-c { background:#16a34a; }
+  .full-off { background:#dc2626; } .full-maybe { background:#d97706; }
+  ul { padding-left:18px; margin:6px 0; }
+  .legend span { display:inline-block; margin-right:12px; font-size:.85rem; }
+  .legend i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:4px; vertical-align:middle; }
+  button { background:#2563eb; color:#fff; border:0; padding:8px 14px; border-radius:8px; cursor:pointer; }
+  .err { color:#fca5a5; }
+</style>
+</head>
+<body>
+<main>
+  <h1>⚡ Київська область (ДТЕК) — група 6.1</h1>
+  <div class="meta" id="meta">Завантаження…</div>
+  <button id="refresh">Оновити</button>
+  <div id="status"></div>
+  <div id="days"></div>
+  <div class="legend" style="margin-top:16px">
+    <span><i style="background:#16a34a"></i>є світло</span>
+    <span><i style="background:#dc2626"></i>немає світла</span>
+    <span><i style="background:#d97706"></i>можливе відключення</span>
+  </div>
+  <p class="meta">Джерело: відкриті дані з сайту ДТЕК Київські регіональні електромережі (dtek-krem.com.ua). Сайт ДТЕК напряму з браузера недоступний (захист від ботів/CORS), тому використовується дзеркало Baskerville42/outage-data-ua.</p>
+</main>
+<script>
+const GROUP = "GPV6.1";
+const URLS = [
+  "https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/kyiv-region.json",
+  "https://cdn.jsdelivr.net/gh/Baskerville42/outage-data-ua@main/data/kyiv-region.json"
+];
+const TZ = "Europe/Kyiv";
+const pad = n => String(n).padStart(2, "0");
+
+// Повертає [перша половина, друга половина] як "on" | "off" | "maybe"
+function halves(v) {
+  switch (v) {
+    case "no": return ["off", "off"];
+    case "first": return ["off", "on"];
+    case "second": return ["on", "off"];
+    case "maybe": return ["maybe", "maybe"];
+    case "mfirst": return ["maybe", "on"];
+    case "msecond": return ["on", "maybe"];
+    default: return ["on", "on"];
+  }
+}
+
+// Об'єднує підряд ідучі півгодини в інтервали
+function intervals(day) {
+  const slots = [];
+  for (let h = 1; h <= 24; h++) slots.push(...halves(day[h]));
+  const out = [];
+  let start = null, type = null;
+  slots.forEach((s, i) => {
+    if (s !== type) {
+      if (type && type !== "on") out.push({ type, from: start, to: i });
+      start = i; type = s;
+    }
+  });
+  if (type && type !== "on") out.push({ type, from: start, to: slots.length });
+  return out;
+}
+const fmt = m => `${pad(Math.floor(m / 2) % 24)}:${m % 2 ? "30" : "00"}`;
+
+function kyivNow() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: TZ, hour12: false, hour: "2-digit", minute: "2-digit",
+    year: "numeric", month: "2-digit", day: "2-digit"
+  }).formatToParts(new Date()).map(x => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, hour: +p.hour % 24, min: +p.minute };
+}
+
+function dateOfTs(ts) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date(ts * 1000));
+}
+
+async function load() {
+  let lastErr;
+  for (const u of URLS) {
+    try {
+      const r = await fetch(u + "?t=" + Date.now(), { cache: "no-store" });
+      if (r.ok) return await r.json();
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error("Не вдалося отримати дані");
+}
+
+function renderDay(title, day) {
+  let cells = "";
+  const now = kyivNow();
+  for (let h = 1; h <= 24; h++) {
+    const [a, b] = halves(day[h]);
+    cells += `<div class="h" data-h="${h}"><div class="a ${a}-c"></div><div class="b ${b}-c"></div><span>${pad(h - 1)}</span></div>`;
+  }
+  const list = intervals(day).map(i =>
+    `<li>${fmt(i.from)} – ${fmt(i.to)} — ${i.type === "off" ? "немає світла" : "можливе відключення"}</li>`).join("");
+  return `<h2>${title}</h2><div class="grid">${cells}</div>` +
+    (list ? `<ul>${list}</ul>` : `<p>Відключень не заплановано ✅</p>`);
+}
+
+async function render() {
+  const meta = document.getElementById("meta");
+  try {
+    const j = await load();
+    const days = Object.entries(j.fact.data)
+      .map(([ts, groups]) => ({ ts: +ts, date: dateOfTs(+ts), day: groups[GROUP] }))
+      .filter(d => d.day).sort((a, b) => a.ts - b.ts);
+    const now = kyivNow();
+
+    const today = days.find(d => d.date === now.date);
+    let html = "";
+    if (today) {
+      const [a, b] = halves(today.day[now.hour + 1]);
+      const cur = now.min < 30 ? a : b;
+      const txt = { on: "Зараз світло є ✅", off: "Зараз світла немає 🔴", maybe: "Зараз можливе відключення ⚠️" }[cur];
+      const next = intervals(today.day).find(i => i.from * 30 > now.hour * 60 + now.min && i.type !== "on");
+      document.getElementById("status").innerHTML =
+        `<div class="status ${cur === "maybe" ? "maybe" : cur}">${txt}` +
+        (next ? `<br><small>Наступне: ${fmt(next.from)} – ${fmt(next.to)}</small>` : "") + `</div>`;
+    } else document.getElementById("status").innerHTML = "";
+
+    days.forEach(d => {
+      const label = d.date === now.date ? "Сьогодні" : "Завтра";
+      html += renderDay(`${label}, ${d.date.split("-").reverse().join(".")}`, d.day);
+    });
+    document.getElementById("days").innerHTML = html || "<p>Немає даних для групи 6.1.</p>";
+
+    if (today) {
+      const el = document.querySelector(`#days .grid .h[data-h="${now.hour + 1}"]`);
+      if (el) el.classList.add("now");
+    }
+    meta.textContent = "Оновлено: " + (j.meta?.updatedOn || j.lastUpdated || "") ;
+  } catch (e) {
+    meta.innerHTML = `<span class="err">Помилка завантаження: ${e.message}</span>`;
+  }
+}
+
+document.getElementById("refresh").onclick = render;
+render();
+setInterval(render, 5 * 60 * 1000);
+</script>
+</body>
+</html>
