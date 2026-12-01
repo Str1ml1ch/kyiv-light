@@ -1,6 +1,24 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { halves, kyivParts, formatTime, intervals, parseSchedule, getGroupDay } = require('../schedule');
+const { halves, kyivParts, formatTime, intervals, parseSchedule, getGroupDay, addDay, nextChange, secondsUntilSlot } = require('../schedule');
+
+test('nextChange merges states across midnight and counts down to the boundary', () => {
+  const full = value => Object.fromEntries(Array.from({ length: 24 }, (_, i) => [i + 1, value]));
+  const today = { ...full('yes'), 24: 'no' };
+  const tomorrow = { ...full('yes'), 1: 'no', 2: 'second' };
+  const days = [
+    { date: '2026-12-01', groups: { 'GPV1.1': today } },
+    { date: '2026-12-02', groups: { 'GPV1.1': tomorrow } },
+  ];
+  assert.equal(addDay('2026-12-31'), '2027-01-01');
+  assert.deepEqual(nextChange(days, '1.1', '2026-12-01', 10), { state: 'on', end: 46, next: 'off' });
+  assert.deepEqual(nextChange(days, '1.1', '2026-12-01', 46), { state: 'off', end: 50, next: 'on' });
+  assert.deepEqual(nextChange(days.slice(0, 1), '1.1', '2026-12-01', 10), { state: 'on', end: 46, next: 'off' });
+  assert.deepEqual(nextChange(days.slice(0, 1), '1.1', '2026-12-01', 47), { state: 'off', end: 48, next: null });
+  assert.equal(nextChange(days, '9.9', '2026-12-01', 10), null);
+  assert.equal(secondsUntilSlot(46, { hour: 22, minute: 45 }, 20), 880);
+  assert.equal(secondsUntilSlot(2, { hour: 1, minute: 10 }, 0), 0);
+});
 
 test('all DTEK values represent the correct half hours', () => {
   assert.deepEqual(halves('yes'), ['on', 'on']);

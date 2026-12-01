@@ -88,4 +88,33 @@ function getGroupDay(day, group) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
 }
 
-module.exports = { GROUPS, halves, kyivParts, formatTime, intervals, parseSchedule, getGroupDay };
+function addDay(date) {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+}
+
+// Finds when the current state ends, merging today's and tomorrow's intervals across midnight.
+function nextChange(days, group, date, slot) {
+  const merged = [];
+  let day = date;
+  for (let offset = 0; offset < 2; offset++, day = addDay(day)) {
+    const data = getGroupDay(days.find(item => item.date === day), group);
+    if (!data) break;
+    for (const item of intervals(data)) {
+      const last = merged[merged.length - 1];
+      if (last && last.state === item.state && last.end === item.start + offset * 48) {
+        last.end = item.end + offset * 48;
+      } else {
+        merged.push({ state: item.state, start: item.start + offset * 48, end: item.end + offset * 48 });
+      }
+    }
+  }
+  const index = merged.findIndex(item => item.start <= slot && item.end > slot);
+  if (index < 0) return null;
+  return { state: merged[index].state, end: merged[index].end, next: merged[index + 1]?.state || null };
+}
+
+function secondsUntilSlot(end, current, seconds) {
+  return Math.max(0, (end * 30 - (current.hour * 60 + current.minute)) * 60 - seconds);
+}
+
+module.exports = { GROUPS, halves, kyivParts, formatTime, intervals, parseSchedule, getGroupDay, addDay, nextChange, secondsUntilSlot };

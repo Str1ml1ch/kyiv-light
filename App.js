@@ -4,7 +4,7 @@ import {
   StatusBar, StyleSheet, Text, View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { GROUPS, formatTime, getGroupDay, intervals, kyivParts, parseSchedule } from './schedule';
+import { GROUPS, addDay, formatTime, getGroupDay, intervals, kyivParts, nextChange, parseSchedule, secondsUntilSlot } from './schedule';
 
 const DATA_URL = 'https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/kyiv-region.json';
 const DTEK_URL = 'https://www.dtek-krem.com.ua/ua/shutdowns';
@@ -21,6 +21,24 @@ const LABELS = {
 };
 const SHORT_LABELS = { on: 'Світло є', off: 'Світла немає', maybe: 'Можливо вимкнуть', unknown: 'Немає даних' };
 const COLORS = { on: '#22c55e', off: '#ef4444', maybe: '#f59e0b', unknown: '#475569' };
+const RANGE_PREFIX = { off: 'Без світла', maybe: 'Можливе відключення', on: 'Світло є' };
+const COUNTDOWN_LABELS = {
+  off: 'До відключення',
+  maybe: 'До можливого відключення',
+  on: 'До появи світла',
+  unknown: 'До зміни графіка',
+};
+
+function pad(value) {
+  return String(value).padStart(2, '0');
+}
+
+function stateRanges(list) {
+  return ['off', 'maybe', 'on']
+    .map(state => [state, list.filter(item => item.state === state)
+      .map(item => `${formatTime(item.start)}–${formatTime(item.end)}`).join(', ')])
+    .filter(([, text]) => text);
+}
 
 function formatDate(date) {
   return date.split('-').reverse().join('.');
@@ -81,10 +99,6 @@ function StatusPill({ status }) {
   );
 }
 
-function addDay(date) {
-  return new Date(Date.parse(`${date}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
-}
-
 function DaySwitch({ value, hasTomorrow, onChange }) {
   return (
     <View style={styles.switch}>
@@ -99,16 +113,30 @@ function DaySwitch({ value, hasTomorrow, onChange }) {
   );
 }
 
-function FavoriteCard({ group, schedule, current, tomorrow, onOpen, onToggle }) {
+function Countdown({ schedule, group, current, now, large }) {
+  const slot = current.hour * 2 + (current.minute >= 30 ? 1 : 0);
+  const change = nextChange(schedule.days, group, current.date, slot);
+  if (!change) return null;
+  if (!change.next) {
+    return <Text style={styles.countNote}>Графік на завтра ще не опубліковано · дані до {formatTime(change.end)}</Text>;
+  }
+  const total = secondsUntilSlot(change.end, current, now.getSeconds());
+  const clock = `${pad(Math.floor(total / 3600))}:${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`;
+  return (
+    <View style={[styles.countdown, large && styles.countdownLarge]}>
+      <Text style={styles.countLabel}>{COUNTDOWN_LABELS[change.next]} · {formatTime(change.end % 48)}</Text>
+      <Text style={[styles.countTime, large && styles.countTimeLarge, { color: COLORS[change.next] }]}>{clock}</Text>
+    </View>
+  );
+}
+
+function FavoriteCard({ group, schedule, current, now, tomorrow, onOpen, onToggle }) {
   const { list, interval, slot, status } = groupStatus(schedule, group, current);
   const tomorrowData = getGroupDay(tomorrow, group);
   const tomorrowList = tomorrowData ? intervals(tomorrowData) : null;
-  const outages = tomorrowList ? tomorrowList.filter(item => item.state !== 'on') : [];
   let subtitle;
-  if (!tomorrow) subtitle = interval ? `До ${formatTime(interval.end)}` : 'На сьогодні немає даних';
-  else if (!tomorrowList) subtitle = 'На завтра немає даних';
-  else if (!outages.length) subtitle = 'Завтра відключень за графіком немає';
-  else subtitle = `Завтра: ${outages.map(item => `${formatTime(item.start)}–${formatTime(item.end)}`).join(', ')}`;
+  if (!tomorrow) subtitle = interval ? `Зараз до ${formatTime(interval.end)}` : 'На сьогодні немає даних';
+  else subtitle = tomorrowList ? 'Графік на завтра' : 'На завтра немає даних';
   return (
     <Pressable onPress={onOpen} style={styles.card} accessibilityRole="button">
       <View style={styles.row}>
@@ -119,8 +147,12 @@ function FavoriteCard({ group, schedule, current, tomorrow, onOpen, onToggle }) 
         <StatusPill status={status} />
         <StarButton active onPress={onToggle} />
       </View>
+      <Countdown schedule={schedule} group={group} current={current} now={now} />
       <View style={styles.spacer} />
       <Timeline list={tomorrow ? tomorrowList : list} slot={tomorrow ? undefined : slot} />
+      {tomorrow && tomorrowList && stateRanges(tomorrowList).map(([state, text]) => (
+        <Text key={state} style={[styles.ranges, { color: COLORS[state] }]}>{RANGE_PREFIX[state]}: {text}</Text>
+      ))}
     </Pressable>
   );
 }
@@ -128,13 +160,12 @@ function FavoriteCard({ group, schedule, current, tomorrow, onOpen, onToggle }) 
 function DaySchedule({ day, group, label, slot }) {
   const data = getGroupDay(day, group);
   const list = data ? intervals(data) : null;
-  const outages = list ? list.filter(item => item.state !== 'on') : [];
   return (
     <View style={styles.card}>
       <Text style={styles.cardTitle}>{label} · {formatDate(day.date)}</Text>
       <Timeline list={list} slot={slot} />
       <View style={styles.spacer} />
-      {outages.map(item => (
+      {list && list.map(item => (
         <View key={item.start} style={styles.interval}>
           <View style={[styles.bar, { backgroundColor: COLORS[item.state] }]} />
           <View>
@@ -144,7 +175,6 @@ function DaySchedule({ day, group, label, slot }) {
         </View>
       ))}
       {!data && <Text style={styles.muted}>Немає графіка для цієї групи.</Text>}
-      {list && outages.length === 0 && <Text style={styles.onText}>Відключень за графіком немає.</Text>}
     </View>
   );
 }
@@ -205,6 +235,12 @@ export default function App() {
     selectGroup(value);
     setTab('all');
   }
+
+  useEffect(() => {
+    if (!active) return undefined;
+    const ticker = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(ticker);
+  }, [active]);
 
   useEffect(() => {
     if (!active) return undefined;
@@ -287,7 +323,7 @@ export default function App() {
       )}
       {schedule && favorites.length > 0 && daySwitch}
       {schedule && favorites.map(value => (
-        <FavoriteCard key={value} group={value} schedule={schedule} current={current}
+        <FavoriteCard key={value} group={value} schedule={schedule} current={current} now={now}
           tomorrow={showTomorrow ? tomorrow : null}
           onOpen={() => openGroup(value)} onToggle={() => toggleFavorite(value)} />
       ))}
@@ -322,6 +358,7 @@ export default function App() {
             </View>
             <StarButton large active={favorites.includes(group)} onPress={() => toggleFavorite(group)} />
           </View>
+          <Countdown schedule={schedule} group={group} current={current} now={now} large />
         </View>
         <Text style={styles.muted}>Це прогноз за графіком, а не фактичний стан електропостачання. Екстрені відключення можуть змінити ситуацію.</Text>
         <Text style={styles.sectionTitle}>Графік відключень</Text>
@@ -417,6 +454,13 @@ const styles = StyleSheet.create({
   heroGroup: { color: '#cbd5e1', fontWeight: '700', fontSize: 14 },
   heroStatus: { fontSize: 22, fontWeight: '800', marginVertical: 4 },
   interval: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 7 },
+  countdown: { marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#ffffff1a' },
+  countdownLarge: { marginTop: 16, paddingTop: 14 },
+  countLabel: { color: '#94a3b8', fontSize: 12, fontWeight: '600' },
+  countTime: { fontSize: 24, fontWeight: '800', marginTop: 2, fontVariant: ['tabular-nums'] },
+  countTimeLarge: { fontSize: 38 },
+  countNote: { color: '#94a3b8', fontSize: 12, marginTop: 12 },
+  ranges: { fontSize: 13, fontWeight: '600', marginTop: 8 },
   bar: { width: 4, alignSelf: 'stretch', borderRadius: 2 },
   intervalTime: { color: '#f8fafc', fontWeight: '700', fontSize: 16 },
   intervalLabel: { marginTop: 2, fontSize: 13 },
