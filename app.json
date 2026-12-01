@@ -23,6 +23,18 @@
     },
     "ios": {
       "bundleIdentifier": "com.kyivregion.lightmonitor"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "0d5c6da0-80a4-4cc2-9ece-dd832ea29023"
+      }
+    },
+    "owner": "str1ml1ch",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/0d5c6da0-80a4-4cc2-9ece-dd832ea29023"
     }
   }
 }
