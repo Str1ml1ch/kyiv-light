@@ -81,32 +81,58 @@ function StatusPill({ status }) {
   );
 }
 
-function FavoriteCard({ group, schedule, current, onOpen, onToggle }) {
+function addDay(date) {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+}
+
+function DaySwitch({ value, hasTomorrow, onChange }) {
+  return (
+    <View style={styles.switch}>
+      {[['today', 'Сьогодні', true], ['tomorrow', hasTomorrow ? 'Завтра' : 'Завтра · немає графіка', hasTomorrow]].map(([key, label, enabled]) => (
+        <Pressable key={key} disabled={!enabled} onPress={() => onChange(key)} accessibilityRole="button"
+          accessibilityState={{ selected: value === key, disabled: !enabled }}
+          style={[styles.switchItem, value === key && styles.switchActive]}>
+          <Text style={[styles.switchText, value === key && styles.switchTextActive, !enabled && styles.switchTextDisabled]}>{label}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+function FavoriteCard({ group, schedule, current, tomorrow, onOpen, onToggle }) {
   const { list, interval, slot, status } = groupStatus(schedule, group, current);
+  const tomorrowData = getGroupDay(tomorrow, group);
+  const tomorrowList = tomorrowData ? intervals(tomorrowData) : null;
+  const outages = tomorrowList ? tomorrowList.filter(item => item.state !== 'on') : [];
+  let subtitle;
+  if (!tomorrow) subtitle = interval ? `До ${formatTime(interval.end)}` : 'На сьогодні немає даних';
+  else if (!tomorrowList) subtitle = 'На завтра немає даних';
+  else if (!outages.length) subtitle = 'Завтра відключень за графіком немає';
+  else subtitle = `Завтра: ${outages.map(item => `${formatTime(item.start)}–${formatTime(item.end)}`).join(', ')}`;
   return (
     <Pressable onPress={onOpen} style={styles.card} accessibilityRole="button">
       <View style={styles.row}>
         <View style={styles.flex}>
           <Text style={styles.cardGroup}>Група {group}</Text>
-          <Text style={styles.muted}>{interval ? `До ${formatTime(interval.end)}` : 'На сьогодні немає даних'}</Text>
+          <Text style={styles.muted}>{subtitle}</Text>
         </View>
         <StatusPill status={status} />
         <StarButton active onPress={onToggle} />
       </View>
       <View style={styles.spacer} />
-      <Timeline list={list} slot={slot} />
+      <Timeline list={tomorrow ? tomorrowList : list} slot={tomorrow ? undefined : slot} />
     </Pressable>
   );
 }
 
-function DaySchedule({ day, group, today, slot }) {
+function DaySchedule({ day, group, label, slot }) {
   const data = getGroupDay(day, group);
   const list = data ? intervals(data) : null;
   const outages = list ? list.filter(item => item.state !== 'on') : [];
   return (
     <View style={styles.card}>
-      <Text style={styles.cardTitle}>{today ? 'Сьогодні · ' : ''}{formatDate(day.date)}</Text>
-      <Timeline list={list} slot={today ? slot : undefined} />
+      <Text style={styles.cardTitle}>{label} · {formatDate(day.date)}</Text>
+      <Timeline list={list} slot={slot} />
       <View style={styles.spacer} />
       {outages.map(item => (
         <View key={item.start} style={styles.interval}>
@@ -125,6 +151,7 @@ function DaySchedule({ day, group, today, slot }) {
 
 export default function App() {
   const [tab, setTab] = useState('favorites');
+  const [dayView, setDayView] = useState('today');
   const [group, setGroup] = useState('6.1');
   const [favorites, setFavorites] = useState([]);
   const [storageReady, setStorageReady] = useState(false);
@@ -226,6 +253,9 @@ export default function App() {
   const current = kyivParts(now);
   const selected = groupStatus(schedule, group, current);
   const today = schedule?.days.find(day => day.date === current.date);
+  const tomorrow = schedule?.days.find(day => day.date === addDay(current.date));
+  const showTomorrow = dayView === 'tomorrow' && !!tomorrow;
+  const daySwitch = schedule && <DaySwitch value={showTomorrow ? 'tomorrow' : 'today'} hasTomorrow={!!tomorrow} onChange={setDayView} />;
 
   const notices = (
     <>
@@ -255,8 +285,10 @@ export default function App() {
           </Pressable>
         </View>
       )}
+      {schedule && favorites.length > 0 && daySwitch}
       {schedule && favorites.map(value => (
         <FavoriteCard key={value} group={value} schedule={schedule} current={current}
+          tomorrow={showTomorrow ? tomorrow : null}
           onOpen={() => openGroup(value)} onToggle={() => toggleFavorite(value)} />
       ))}
     </>
@@ -293,10 +325,12 @@ export default function App() {
         </View>
         <Text style={styles.muted}>Це прогноз за графіком, а не фактичний стан електропостачання. Екстрені відключення можуть змінити ситуацію.</Text>
         <Text style={styles.sectionTitle}>Графік відключень</Text>
-        {!today && <Text style={styles.warning}>Графік на сьогодні відсутній.</Text>}
-        {schedule.days.filter(day => day.date >= current.date).map(day =>
-          <DaySchedule key={day.timestamp} day={day} group={group} today={day.date === current.date} slot={selected.slot} />
-        )}
+        {daySwitch}
+        {showTomorrow
+          ? <DaySchedule day={tomorrow} group={group} label="Завтра" />
+          : today
+            ? <DaySchedule day={today} group={group} label="Сьогодні" slot={selected.slot} />
+            : <Text style={styles.warning}>Графік на сьогодні відсутній.</Text>}
       </>}
     </>
   );
@@ -344,6 +378,12 @@ const styles = StyleSheet.create({
   title: { color: '#f8fafc', fontWeight: '800', fontSize: 34, marginTop: 6, marginBottom: 4 },
   muted: { color: '#94a3b8', lineHeight: 20 },
   sectionTitle: { color: '#f8fafc', fontWeight: '700', fontSize: 20, marginTop: 24, marginBottom: 12 },
+  switch: { flexDirection: 'row', backgroundColor: '#111a2e', borderRadius: 14, padding: 4, marginBottom: 14, borderWidth: 1, borderColor: '#1e2a44' },
+  switchItem: { flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: 11 },
+  switchActive: { backgroundColor: '#facc15' },
+  switchText: { color: '#cbd5e1', fontWeight: '700', fontSize: 13 },
+  switchTextActive: { color: '#1c1400' },
+  switchTextDisabled: { color: '#475569' },
   loading: { margin: 30 },
   warning: { color: '#fda4af', lineHeight: 20, marginTop: 12 },
   alert: { backgroundColor: '#3b2a12', borderRadius: 18, padding: 16, marginTop: 18, borderWidth: 1, borderColor: '#78541c' },
