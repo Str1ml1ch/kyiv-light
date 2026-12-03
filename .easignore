@@ -1,0 +1,10 @@
+node_modules/
+.expo/
+.git/
+.vscode/
+.vs/
+**/.vs/
+dist/
+server/
+flutter_app/
+test/

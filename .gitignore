@@ -3,3 +3,10 @@ node_modules/
 dist/
 /android/
 /ios/
+/server/bin/
+/server/obj/
+/server/local.settings.json
+/server/Properties/
+**/.vs/
+*.csproj.user
+/artifacts/

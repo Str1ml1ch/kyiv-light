@@ -17,10 +17,10 @@ Open the QR code in Expo Go on an Android phone, or use the Expo Go camera on iO
 
 ## Web version (works with the computer off)
 
-Every push to `main` builds the web version (`npx expo export --platform web`) and publishes it to GitHub Pages at https://str1ml1ch.github.io/kyiv-light/ through [.github/workflows/deploy.yml](.github/workflows/deploy.yml). On an iPhone, open the link in Safari, tap Share, then **Add to Home Screen**. Favorites and the last group are stored in the browser on that device.
+Every push to `main` builds the web version (`npx expo export --platform web`) and publishes it to GitHub Pages at https://str1ml1ch.github.io/kyiv-light/ through [.github/workflows/deploy.yml](.github/workflows/deploy.yml). On an iPhone, open the link in Safari, tap Share, then **Add to Home Screen**. Favorites and the last group are stored in the browser on that device. Push notifications work in native iOS and Android builds, not the web version or Expo Go; configure the Azure service and `EXPO_PUBLIC_NOTIFICATION_API_URL` as described in [server/README.md](server/README.md).
 
 ## Data and limitations
 
 The app requests the Kyiv region JSON from the independent [outage-data-ua mirror](https://github.com/Baskerville42/outage-data-ua) every 10 seconds while it is open and active, and refreshes immediately after returning to the foreground. The mirror collects data from the public DTEK website; the app does **not** call DTEK directly. DTEK's website uses bot protection, and the mirror, GitHub, or network caches may update less often than the app checks. Failed requests leave the last successful data visible with a warning; the mirror's own failure status is also shown.
 
-Schedules are not a live measurement of power. Emergency outages can override them, and unknown or missing hourly values are shown as unknown, not as power available. DTEK notices are displayed prominently. For authoritative information, check [DTEK Kyiv regional electricity networks](https://www.dtek-krem.com.ua/ua/shutdowns). The app does not poll in the background or send notifications.
+Schedules are not a live measurement of power. Emergency outages can override them, and unknown or missing hourly values are shown as unknown, not as power available. DTEK notices are displayed prominently. For authoritative information, check [DTEK Kyiv regional electricity networks](https://www.dtek-krem.com.ua/ua/shutdowns). The Azure service checks for schedule changes and upcoming scheduled outages independently of the phone app.

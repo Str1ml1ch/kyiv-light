@@ -2,7 +2,7 @@
   "expo": {
     "name": "Kyiv Region Light",
     "slug": "kyiv-region-light",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#080d19",
@@ -19,11 +19,18 @@
       "themeColor": "#080d19"
     },
     "android": {
-      "package": "com.kyivregion.lightmonitor"
+      "package": "com.kyivregion.lightmonitor",
+      "versionCode": 2
     },
     "ios": {
-      "bundleIdentifier": "com.kyivregion.lightmonitor"
+      "bundleIdentifier": "com.kyivregion.lightmonitor",
+      "buildNumber": "2",
+      "infoPlist": {
+        "NSUserNotificationsUsageDescription": "Сповіщення про зміни графіка та майбутні відключення.",
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
+    "plugins": ["expo-notifications"],
     "extra": {
       "eas": {
         "projectId": "0d5c6da0-80a4-4cc2-9ece-dd832ea29023"
