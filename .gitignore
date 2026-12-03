@@ -6,6 +6,7 @@ dist/
 /server/bin/
 /server/obj/
 /server/local.settings.json
+/server/server/.buildobj/
 /server/Properties/
 **/.vs/
 *.csproj.user

@@ -7,6 +7,7 @@ using Azure;
 using Azure.Data.Tables;
 using Microsoft.Extensions.Configuration;
 using System.Collections.Concurrent;
+using Google.Apis.Auth.OAuth2;
 
 public sealed class NotificationService(IHttpClientFactory httpClientFactory, IConfiguration configuration)
 {
@@ -24,7 +25,7 @@ public sealed class NotificationService(IHttpClientFactory httpClientFactory, IC
     private readonly ConcurrentDictionary<string, Lazy<Task<TableClient>>> _tables = new();
     private TimeZoneInfo KyivZone => TimeZoneInfo.FindSystemTimeZoneById(ZoneId);
 
-    public async Task SaveSubscriptionAsync(string token, string? installId, IReadOnlyCollection<string> groups,
+    public async Task SaveSubscriptionAsync(string token, string provider, string? installId, IReadOnlyCollection<string> groups,
         IEnumerable<string> supportedGroups, CancellationToken cancellationToken)
     {
         var client = await GetTableAsync("Subscriptions", cancellationToken);
@@ -36,6 +37,7 @@ public sealed class NotificationService(IHttpClientFactory httpClientFactory, IC
                 var entity = new TableEntity(group, rowKey)
                 {
                     ["token"] = token,
+                    ["provider"] = provider,
                     ["installId"] = installId is null ? string.Empty : installId[..Math.Min(100, installId.Length)],
                     ["updatedAt"] = DateTimeOffset.UtcNow
                 };
@@ -80,7 +82,7 @@ public sealed class NotificationService(IHttpClientFactory httpClientFactory, IC
 
             if (scheduleChanged)
                 await NotifyGroupAsync(group, "Графік змінився", $"Оновився графік відключень для групи {group}.",
-                    new { group, kind = "schedule_changed" }, cancellationToken);
+                    new Dictionary<string, string> { ["group"] = group, ["kind"] = "schedule_changed" }, cancellationToken);
 
             foreach (var change in changes)
             {
@@ -121,35 +123,63 @@ public sealed class NotificationService(IHttpClientFactory httpClientFactory, IC
                     var time = $"{slot / 2:00}:{(slot % 2) * 30:00}";
                     await NotifyGroupAsync(group, "Відключення за 30 хвилин",
                         $"За графіком групи {group} світло вимкнуть о {time}.",
-                        new { group, kind = "outage_soon", date, slot }, cancellationToken);
+                        new Dictionary<string, string> { ["group"] = group, ["kind"] = "outage_soon", ["date"] = date, ["slot"] = slot.ToString() }, cancellationToken);
                     await sentTable.UpsertEntityAsync(new TableEntity("events", eventKey) { ["sentAt"] = now }, TableUpdateMode.Replace, cancellationToken);
                 }
             }
         }
     }
 
-    private async Task NotifyGroupAsync(string group, string title, string body, object data, CancellationToken cancellationToken)
+    private async Task NotifyGroupAsync(string group, string title, string body, Dictionary<string, string> data, CancellationToken cancellationToken)
     {
         var subscriptions = await GetTableAsync("Subscriptions", cancellationToken);
-        var tokens = new List<string>();
+        var expoTokens = new List<string>();
+        var fcmTokens = new List<string>();
         await foreach (var entity in subscriptions.QueryAsync<TableEntity>(e => e.PartitionKey == group, cancellationToken: cancellationToken))
         {
-            if (entity.GetString("token") is { Length: > 0 } token) tokens.Add(token);
+            if (entity.GetString("token") is not { Length: > 0 } token) continue;
+            var provider = entity.GetString("provider") ?? "expo";
+            if (provider == "fcm") fcmTokens.Add(token);
+            else expoTokens.Add(token);
         }
-        if (tokens.Count == 0) return;
-        var accessToken = RequiredSetting("EXPO_ACCESS_TOKEN");
+        if (expoTokens.Count == 0 && fcmTokens.Count == 0) return;
         var client = httpClientFactory.CreateClient();
-        foreach (var batch in tokens.Chunk(100))
+        if (expoTokens.Count > 0)
         {
-            var messages = batch.Select(token => new { to = token, title, body, sound = "default", priority = "high", data });
-            using var request = new HttpRequestMessage(HttpMethod.Post, "https://exp.host/--/api/v2/push/send")
+            var accessToken = RequiredSetting("EXPO_ACCESS_TOKEN");
+            foreach (var batch in expoTokens.Chunk(100))
             {
-                Content = JsonContent.Create(messages)
-            };
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            using var response = await client.SendAsync(request, cancellationToken);
-            response.EnsureSuccessStatusCode();
+                var messages = batch.Select(token => new { to = token, title, body, sound = "default", priority = "high", data });
+                using var request = new HttpRequestMessage(HttpMethod.Post, "https://exp.host/--/api/v2/push/send")
+                {
+                    Content = JsonContent.Create(messages)
+                };
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                using var response = await client.SendAsync(request, cancellationToken);
+                response.EnsureSuccessStatusCode();
+            }
+        }
+        if (fcmTokens.Count > 0)
+        {
+            var serviceAccountJson = RequiredSetting("FIREBASE_SERVICE_ACCOUNT_JSON");
+            using var serviceAccount = JsonDocument.Parse(serviceAccountJson);
+            var projectId = configuration["FIREBASE_PROJECT_ID"] ?? serviceAccount.RootElement.GetProperty("project_id").GetString();
+            if (string.IsNullOrWhiteSpace(projectId)) throw new InvalidOperationException("Firebase project ID is missing.");
+            var credential = CredentialFactory.FromJson<ServiceAccountCredential>(serviceAccountJson)
+                .ToGoogleCredential()
+                .CreateScoped("https://www.googleapis.com/auth/firebase.messaging");
+            var bearer = await credential.UnderlyingCredential.GetAccessTokenForRequestAsync();
+            foreach (var token in fcmTokens)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, $"https://fcm.googleapis.com/v1/projects/{projectId}/messages:send")
+                {
+                    Content = JsonContent.Create(new { message = new { token, notification = new { title, body }, data } })
+                };
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+                using var response = await client.SendAsync(request, cancellationToken);
+                response.EnsureSuccessStatusCode();
+            }
         }
     }
 

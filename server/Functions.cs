@@ -26,15 +26,18 @@ public sealed class Functions(NotificationService notifications, ILogger<Functio
             return await Error(request, HttpStatusCode.BadRequest, "Invalid JSON body.");
         }
 
-        if (input is null || string.IsNullOrWhiteSpace(input.Token) || !ExpoTokenPattern.IsMatch(input.Token) ||
+        var provider = input?.Provider?.ToLowerInvariant() ?? "expo";
+        if (input is null || string.IsNullOrWhiteSpace(input.Token) ||
+            (provider == "expo" && !ExpoTokenPattern.IsMatch(input.Token)) ||
+            (provider == "fcm" && input.Token.Length < 32) || (provider != "expo" && provider != "fcm") ||
             input.Groups is null || input.Groups.Any(g => !Groups.Contains(g)))
         {
-            return await Error(request, HttpStatusCode.BadRequest, "Provide a valid Expo push token and one or more supported groups.");
+            return await Error(request, HttpStatusCode.BadRequest, "Provide a valid Expo or FCM token and supported groups.");
         }
 
         try
         {
-            await notifications.SaveSubscriptionAsync(input.Token, input.InstallId, input.Groups, Groups, cancellationToken);
+            await notifications.SaveSubscriptionAsync(input.Token, provider, input.InstallId, input.Groups, Groups, cancellationToken);
             var response = request.CreateResponse(HttpStatusCode.OK);
             await response.WriteAsJsonAsync(new { subscribed = input.Groups }, cancellationToken);
             return response;
@@ -68,4 +71,4 @@ public sealed class Functions(NotificationService notifications, ILogger<Functio
     }
 }
 
-public sealed record SubscribeRequest(string Token, string InstallId, List<string> Groups);
+public sealed record SubscribeRequest(string Token, string InstallId, List<string> Groups, string? Provider = null);

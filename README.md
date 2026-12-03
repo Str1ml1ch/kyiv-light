@@ -19,6 +19,8 @@ Open the QR code in Expo Go on an Android phone, or use the Expo Go camera on iO
 
 Every push to `main` builds the web version (`npx expo export --platform web`) and publishes it to GitHub Pages at https://str1ml1ch.github.io/kyiv-light/ through [.github/workflows/deploy.yml](.github/workflows/deploy.yml). On an iPhone, open the link in Safari, tap Share, then **Add to Home Screen**. Favorites and the last group are stored in the browser on that device. Push notifications work in native iOS and Android builds, not the web version or Expo Go; configure the Azure service and `EXPO_PUBLIC_NOTIFICATION_API_URL` as described in [server/README.md](server/README.md).
 
+The Android APK uses the Flutter app in `flutter_app/`. Expo push notifications are used by the React Native iPhone app; Flutter Android registers Firebase Cloud Messaging tokens with the Azure service. Configure the Firebase client secrets and Azure FCM service account as described in [flutter_app/README.md](flutter_app/README.md) and [server/README.md](server/README.md) before building the notification-enabled APK.
+
 ## Data and limitations
 
 The app requests the Kyiv region JSON from the independent [outage-data-ua mirror](https://github.com/Baskerville42/outage-data-ua) every 10 seconds while it is open and active, and refreshes immediately after returning to the foreground. The mirror collects data from the public DTEK website; the app does **not** call DTEK directly. DTEK's website uses bot protection, and the mirror, GitHub, or network caches may update less often than the app checks. Failed requests leave the last successful data visible with a warning; the mirror's own failure status is also shown.

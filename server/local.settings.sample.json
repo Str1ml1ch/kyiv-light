@@ -4,6 +4,8 @@
     "AzureWebJobsStorage": "UseDevelopmentStorage=true",
     "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
     "SCHEDULE_SOURCE_URL": "https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/kyiv-region.json",
-    "EXPO_ACCESS_TOKEN": ""
+    "EXPO_ACCESS_TOKEN": "",
+    "FIREBASE_PROJECT_ID": "",
+    "FIREBASE_SERVICE_ACCOUNT_JSON": ""
   }
 }
