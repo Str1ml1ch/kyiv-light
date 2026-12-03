@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io' show HttpException;
 
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:material_ui/material_ui.dart' hide Interval;
 import 'package:http/http.dart' as http;
@@ -10,6 +11,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'firebase_config.dart';
+import 'account_dialog.dart';
+import 'account_service.dart';
 import 'notification_service.dart';
 import 'schedule.dart';
 import 'widgets.dart';
@@ -24,19 +27,15 @@ const requestTimeout = Duration(seconds: 9);
 
 @pragma('vm:entry-point')
 Future<void> _firebaseBackgroundHandler(RemoteMessage message) async {
-  final options = FirebaseConfig.android;
-  if (Firebase.apps.isEmpty && options != null) {
-    await Firebase.initializeApp(options: options);
+  if (Firebase.apps.isEmpty) {
+    await Firebase.initializeApp(options: FirebaseConfig.android);
   }
 }
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final options = FirebaseConfig.android;
-  if (options != null) {
-    await Firebase.initializeApp(options: options);
-    FirebaseMessaging.onBackgroundMessage(_firebaseBackgroundHandler);
-  }
+  await Firebase.initializeApp(options: FirebaseConfig.android);
+  FirebaseMessaging.onBackgroundMessage(_firebaseBackgroundHandler);
   runApp(const LightApp());
 }
 
@@ -90,6 +89,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String? _notificationStatus;
   StreamSubscription<String>? _tokenSubscription;
   StreamSubscription<RemoteMessage>? _foregroundNotificationSubscription;
+  AccountService? _account;
+  StreamSubscription<User?>? _authSubscription;
+  User? _user;
 
   int _tab = 0;
   bool _tomorrow = false;
@@ -107,9 +109,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (Firebase.apps.isNotEmpty) {
+      _account = AccountService();
+      _authSubscription = _account!.authChanges.listen(_onAuthChanged);
       _notifications = NotificationService(FirebaseMessaging.instance);
       _tokenSubscription = _notifications!.onRegistered.listen(_onPushToken);
-      _foregroundNotificationSubscription = FirebaseMessaging.onMessage.listen((message) {
+      _foregroundNotificationSubscription = FirebaseMessaging.onMessage.listen((
+        message,
+      ) {
         final title = message.notification?.title ?? 'Сповіщення про графік';
         final body = message.notification?.body;
         if (mounted) {
@@ -128,6 +134,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _tokenSubscription?.cancel();
     _foregroundNotificationSubscription?.cancel();
+    _authSubscription?.cancel();
     _notifications?.dispose();
     _stop();
     _client.close();
@@ -165,7 +172,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (!mounted) return;
       setState(() {
         final savedGroup = prefs.getString(groupKey);
-        if (!_groupChanged && savedGroup != null && groups.contains(savedGroup)) {
+        if (!_groupChanged &&
+            savedGroup != null &&
+            groups.contains(savedGroup)) {
           _group = savedGroup;
         }
         final saved = prefs.getStringList(favoritesKey);
@@ -182,9 +191,60 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (mounted) setState(() => _storageReady = true);
     }
     if (_pushToken != null) await _syncNotificationGroups();
+    final user = _account?.currentUser;
+    if (user != null) await _loadCloudFavorites(user);
   }
 
-  Future<void> _save(Future<bool> Function(SharedPreferences prefs) write) async {
+  Future<void> _onAuthChanged(User? user) async {
+    if (!mounted) return;
+    setState(() => _user = user);
+    if (user != null && _storageReady) await _loadCloudFavorites(user);
+  }
+
+  Future<void> _loadCloudFavorites(User user) async {
+    final account = _account;
+    if (account == null) return;
+    try {
+      final remote = await account.readFavorites(user.uid);
+      if (remote == null) {
+        await account.saveFavorites(user.uid, List<String>.of(_favorites));
+        return;
+      }
+      final favorites = groups.where(remote.contains).toList();
+      _favoritesChanged = true;
+      if (mounted) setState(() => _favorites = favorites);
+      await _save((prefs) => prefs.setStringList(favoritesKey, favorites));
+      await _syncNotificationGroups();
+    } catch (_) {
+      if (mounted)
+        setState(
+          () => _notificationStatus =
+              'Не вдалося завантажити обрані групи з хмари.',
+        );
+    }
+  }
+
+  Future<void> _showAccountDialog() async {
+    final account = _account;
+    if (account == null) return;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => AccountDialog(account: account),
+    );
+  }
+
+  Future<void> _signOut() async {
+    try {
+      await _account?.signOut();
+    } catch (_) {
+      if (mounted)
+        setState(() => _notificationStatus = 'Не вдалося вийти з акаунта.');
+    }
+  }
+
+  Future<void> _save(
+    Future<bool> Function(SharedPreferences prefs) write,
+  ) async {
     try {
       final prefs = _prefs ?? await SharedPreferences.getInstance();
       _prefs = prefs;
@@ -204,28 +264,50 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void _toggleFavorite(String value) {
     _favoritesChanged = true;
     final next = groups
-        .where((g) => g == value ? !_favorites.contains(value) : _favorites.contains(g))
+        .where(
+          (g) =>
+              g == value ? !_favorites.contains(value) : _favorites.contains(g),
+        )
         .toList();
     setState(() => _favorites = next);
     _save((prefs) => prefs.setStringList(favoritesKey, next));
     _syncNotificationGroups();
+    final user = _user;
+    if (user != null) {
+      _account?.saveFavorites(user.uid, next).catchError((_) {
+        if (mounted)
+          setState(
+            () => _notificationStatus =
+                'Не вдалося зберегти обрані групи у хмарі.',
+          );
+      });
+    }
   }
 
   Future<void> _enableNotifications() async {
     final service = _notifications;
     if (service == null) {
-      setState(() => _notificationStatus = 'Firebase для Android ще не налаштовано.');
+      setState(
+        () => _notificationStatus = 'Firebase для Android ще не налаштовано.',
+      );
       return;
     }
     try {
       final token = await service.requestPermissionAndToken();
       if (token == null) {
-        setState(() => _notificationStatus = 'Дозвольте сповіщення у налаштуваннях телефона.');
+        setState(
+          () => _notificationStatus =
+              'Дозвольте сповіщення у налаштуваннях телефона.',
+        );
         return;
       }
       await _onPushToken(token);
     } catch (_) {
-      if (mounted) setState(() => _notificationStatus = 'Не вдалося увімкнути сповіщення. Перевірте з’єднання.');
+      if (mounted)
+        setState(
+          () => _notificationStatus =
+              'Не вдалося увімкнути сповіщення. Перевірте з’єднання.',
+        );
     }
   }
 
@@ -245,12 +327,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       await service.sync(token, List<String>.of(_favorites));
       if (mounted) {
-        setState(() => _notificationStatus = _favorites.isEmpty
-            ? 'Сповіщення вимкнено: додайте групи до обраних.'
-            : 'Сповіщення увімкнено лише для обраних груп: ${_favorites.join(', ')}.');
+        setState(
+          () => _notificationStatus = _favorites.isEmpty
+              ? 'Сповіщення вимкнено: додайте групи до обраних.'
+              : 'Сповіщення увімкнено лише для обраних груп: ${_favorites.join(', ')}.',
+        );
       }
     } catch (_) {
-      if (mounted) setState(() => _notificationStatus = 'Не вдалося оновити обрані групи сповіщень.');
+      if (mounted)
+        setState(
+          () => _notificationStatus =
+              'Не вдалося оновити обрані групи сповіщень.',
+        );
     }
   }
 
@@ -263,7 +351,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (_inFlight) return;
     _inFlight = true;
     try {
-      final uri = Uri.parse('$dataUrl?t=${DateTime.now().millisecondsSinceEpoch}');
+      final uri = Uri.parse(
+        '$dataUrl?t=${DateTime.now().millisecondsSinceEpoch}',
+      );
       final response = await _client
           .get(uri, headers: const {'Cache-Control': 'no-cache'})
           .timeout(requestTimeout);
@@ -282,10 +372,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final reason = err is TimeoutException
           ? 'час очікування минув'
           : err is FormatException
-              ? err.message
-              : err is HttpException
-                  ? err.message
-                  : 'немає з\'єднання';
+          ? err.message
+          : err is HttpException
+          ? err.message
+          : 'немає з\'єднання';
       setState(() => _error = 'Не вдалося оновити графік: $reason.');
     } finally {
       _inFlight = false;
@@ -325,7 +415,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       const SizedBox(height: 6),
       const Text(
         'Графік світла',
-        style: TextStyle(color: Palette.text, fontWeight: FontWeight.w800, fontSize: 34),
+        style: TextStyle(
+          color: Palette.text,
+          fontWeight: FontWeight.w800,
+          fontSize: 34,
+        ),
       ),
       const Text(
         'Час у Києві · оновлення кожні 10 секунд',
@@ -334,7 +428,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ..._notices(schedule),
       if (schedule != null)
         ...(_tab == 0
-            ? _favoritesTab(schedule, now, showTomorrow ? tomorrowDay : null, tomorrowDay != null)
+            ? _favoritesTab(
+                schedule,
+                now,
+                showTomorrow ? tomorrowDay : null,
+                tomorrowDay != null,
+              )
             : _allTab(schedule, now, tomorrowDay, showTomorrow)),
       if (schedule != null) ..._meta(schedule),
       const SizedBox(height: 18),
@@ -350,7 +449,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ),
       TextButton(
         onPressed: _openDtek,
-        style: TextButton.styleFrom(alignment: Alignment.centerLeft, padding: EdgeInsets.zero),
+        style: TextButton.styleFrom(
+          alignment: Alignment.centerLeft,
+          padding: EdgeInsets.zero,
+        ),
         child: const Text('Відкрити офіційний сайт ДТЕК ↗'),
       ),
     ];
@@ -373,7 +475,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           NavigationDestination(
             icon: const Icon(Icons.star_border_rounded),
             selectedIcon: const Icon(Icons.star_rounded, color: Palette.accent),
-            label: _favorites.isEmpty ? 'Обрані' : 'Обрані · ${_favorites.length}',
+            label: _favorites.isEmpty
+                ? 'Обрані'
+                : 'Обрані · ${_favorites.length}',
           ),
           const NavigationDestination(
             icon: Icon(Icons.bolt_outlined),
@@ -387,9 +491,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   List<Widget> _notices(Schedule? schedule) {
     Widget warning(String text) => Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: Text(text, style: const TextStyle(color: Color(0xFFFDA4AF), height: 1.4)),
-        );
+      padding: const EdgeInsets.only(top: 12),
+      child: Text(
+        text,
+        style: const TextStyle(color: Color(0xFFFDA4AF), height: 1.4),
+      ),
+    );
     final attention = schedule?.attention;
     final sourceError = schedule?.sourceError;
     return [
@@ -397,10 +504,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (schedule == null && _error == null)
         const Padding(
           padding: EdgeInsets.all(30),
-          child: Center(child: CircularProgressIndicator(color: Palette.accent)),
+          child: Center(
+            child: CircularProgressIndicator(color: Palette.accent),
+          ),
         ),
       if (_error != null)
-        warning('$_error${schedule != null ? ' Показано останні отримані дані.' : ''}'),
+        warning(
+          '$_error${schedule != null ? ' Показано останні отримані дані.' : ''}',
+        ),
       if (sourceError != null) warning(sourceError),
       if (attention != null)
         Container(
@@ -417,10 +528,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             children: [
               const Text(
                 'Повідомлення ДТЕК',
-                style: TextStyle(color: Color(0xFFFDE68A), fontWeight: FontWeight.w700),
+                style: TextStyle(
+                  color: Color(0xFFFDE68A),
+                  fontWeight: FontWeight.w700,
+                ),
               ),
               const SizedBox(height: 6),
-              Text(attention, style: const TextStyle(color: Color(0xFFFEF3C7), height: 1.4)),
+              Text(
+                attention,
+                style: const TextStyle(color: Color(0xFFFEF3C7), height: 1.4),
+              ),
             ],
           ),
         ),
@@ -435,18 +552,49 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (_notificationStatus != null)
         Padding(
           padding: const EdgeInsets.only(top: 8),
-          child: Text(_notificationStatus!, style: const TextStyle(color: Palette.muted, fontSize: 12)),
+          child: Text(
+            _notificationStatus!,
+            style: const TextStyle(color: Palette.muted, fontSize: 12),
+          ),
+        ),
+      if (_account != null)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: _user == null
+              ? OutlinedButton.icon(
+                  onPressed: _showAccountDialog,
+                  icon: const Icon(Icons.account_circle_outlined),
+                  label: const Text('Увійти для синхронізації обраних'),
+                )
+              : Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Синхронізація обраних · ${_user!.email ?? 'Google'}',
+                        style: const TextStyle(
+                          color: Palette.muted,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                    TextButton(onPressed: _signOut, child: const Text('Вийти')),
+                  ],
+                ),
         ),
     ];
   }
 
   Widget _sectionTitle(String text) => Padding(
-        padding: const EdgeInsets.only(top: 24, bottom: 12),
-        child: Text(
-          text,
-          style: const TextStyle(color: Palette.text, fontWeight: FontWeight.w700, fontSize: 20),
-        ),
-      );
+    padding: const EdgeInsets.only(top: 24, bottom: 12),
+    child: Text(
+      text,
+      style: const TextStyle(
+        color: Palette.text,
+        fontWeight: FontWeight.w700,
+        fontSize: 20,
+      ),
+    ),
+  );
 
   List<Widget> _favoritesTab(
     Schedule schedule,
@@ -464,11 +612,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             width: double.infinity,
             child: Column(
               children: [
-                const Icon(Icons.star_border_rounded, color: Palette.accent, size: 44),
+                const Icon(
+                  Icons.star_border_rounded,
+                  color: Palette.accent,
+                  size: 44,
+                ),
                 const SizedBox(height: 8),
                 const Text(
                   'Поки що немає обраних груп',
-                  style: TextStyle(color: Palette.text, fontWeight: FontWeight.w700, fontSize: 17),
+                  style: TextStyle(
+                    color: Palette.text,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 17,
+                  ),
                 ),
                 const SizedBox(height: 8),
                 const Text(
@@ -495,7 +651,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           hasTomorrow: hasTomorrow,
           onChanged: (value) => setState(() => _tomorrow = value),
         ),
-      for (final value in _favorites) _favoriteCard(schedule, value, now, tomorrow),
+      for (final value in _favorites)
+        _favoriteCard(schedule, value, now, tomorrow),
     ];
   }
 
@@ -507,14 +664,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return null;
   }
 
-  Widget _favoriteCard(Schedule schedule, String value, KyivTime now, ScheduleDay? tomorrow) {
+  Widget _favoriteCard(
+    Schedule schedule,
+    String value,
+    KyivTime now,
+    ScheduleDay? tomorrow,
+  ) {
     final today = schedule.dayFor(now.date)?.forGroup(value);
     final todayList = today == null ? null : intervals(today);
     final interval = _currentInterval(todayList, now.slot);
     final tomorrowData = tomorrow?.forGroup(value);
     final tomorrowList = tomorrowData == null ? null : intervals(tomorrowData);
     final subtitle = tomorrow == null
-        ? (interval != null ? 'Зараз до ${formatTime(interval.end)}' : 'На сьогодні немає даних')
+        ? (interval != null
+              ? 'Зараз до ${formatTime(interval.end)}'
+              : 'На сьогодні немає даних')
         : (tomorrowList != null ? 'Графік на завтра' : 'На завтра немає даних');
     return Panel(
       onTap: () => _openGroup(value),
@@ -535,7 +699,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         fontSize: 20,
                       ),
                     ),
-                    Text(subtitle, style: const TextStyle(color: Palette.muted)),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(color: Palette.muted),
+                    ),
                   ],
                 ),
               ),
@@ -591,7 +758,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           mainAxisSpacing: 10,
           crossAxisSpacing: 10,
           childAspectRatio: 1.5,
-          children: [for (final value in groups) _groupChip(schedule, value, now)],
+          children: [
+            for (final value in groups) _groupChip(schedule, value, now),
+          ],
         ),
       ),
       Panel(
@@ -655,15 +824,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         onChanged: (value) => setState(() => _tomorrow = value),
       ),
       if (shown != null)
-        _daySchedule(shown, showTomorrow ? 'Завтра' : 'Сьогодні', showTomorrow ? null : now.slot)
+        _daySchedule(
+          shown,
+          showTomorrow ? 'Завтра' : 'Сьогодні',
+          showTomorrow ? null : now.slot,
+        )
       else
-        const Text('Графік на сьогодні відсутній.', style: TextStyle(color: Color(0xFFFDA4AF))),
+        const Text(
+          'Графік на сьогодні відсутній.',
+          style: TextStyle(color: Color(0xFFFDA4AF)),
+        ),
     ];
   }
 
   Widget _groupChip(Schedule schedule, String value, KyivTime now) {
     final data = schedule.dayFor(now.date)?.forGroup(value);
-    final state = _currentInterval(data == null ? null : intervals(data), now.slot)?.state ??
+    final state =
+        _currentInterval(
+          data == null ? null : intervals(data),
+          now.slot,
+        )?.state ??
         PowerState.unknown;
     final selected = _group == value;
     return Material(
@@ -681,7 +861,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             Container(
               width: 8,
               height: 8,
-              decoration: BoxDecoration(color: stateColor(state), shape: BoxShape.circle),
+              decoration: BoxDecoration(
+                color: stateColor(state),
+                shape: BoxShape.circle,
+              ),
             ),
             const SizedBox(width: 6),
             Text(
@@ -695,7 +878,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             if (_favorites.contains(value))
               const Padding(
                 padding: EdgeInsets.only(left: 4),
-                child: Icon(Icons.star_rounded, color: Palette.accent, size: 14),
+                child: Icon(
+                  Icons.star_rounded,
+                  color: Palette.accent,
+                  size: 14,
+                ),
               ),
           ],
         ),
@@ -712,7 +899,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         children: [
           Text(
             '$label · ${formatDate(day.date)}',
-            style: const TextStyle(color: Palette.text, fontWeight: FontWeight.w700, fontSize: 16),
+            style: const TextStyle(
+              color: Palette.text,
+              fontWeight: FontWeight.w700,
+              fontSize: 16,
+            ),
           ),
           const SizedBox(height: 12),
           Timeline(list: list, slot: slot),
@@ -745,7 +936,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ),
                           Text(
                             stateLabel(item.state),
-                            style: TextStyle(color: stateColor(item.state), fontSize: 13),
+                            style: TextStyle(
+                              color: stateColor(item.state),
+                              fontSize: 13,
+                            ),
                           ),
                         ],
                       ),
@@ -754,7 +948,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
               )
           else
-            const Text('Немає графіка для цієї групи.', style: TextStyle(color: Palette.muted)),
+            const Text(
+              'Немає графіка для цієї групи.',
+              style: TextStyle(color: Palette.muted),
+            ),
         ],
       ),
     );
@@ -776,7 +973,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       for (final line in lines)
         Padding(
           padding: const EdgeInsets.only(top: 4),
-          child: Text(line, style: const TextStyle(color: Palette.faint, fontSize: 12)),
+          child: Text(
+            line,
+            style: const TextStyle(color: Palette.faint, fontSize: 12),
+          ),
         ),
     ];
   }
