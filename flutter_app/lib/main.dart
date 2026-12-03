@@ -216,11 +216,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await _save((prefs) => prefs.setStringList(favoritesKey, favorites));
       await _syncNotificationGroups();
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _notificationStatus =
               'Не вдалося завантажити обрані групи з хмари.',
         );
+      }
     }
   }
 
@@ -237,8 +238,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       await _account?.signOut();
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(() => _notificationStatus = 'Не вдалося вийти з акаунта.');
+      }
     }
   }
 
@@ -275,11 +277,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final user = _user;
     if (user != null) {
       _account?.saveFavorites(user.uid, next).catchError((_) {
-        if (mounted)
+        if (mounted) {
           setState(
             () => _notificationStatus =
                 'Не вдалося зберегти обрані групи у хмарі.',
           );
+        }
       });
     }
   }
@@ -303,11 +306,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       await _onPushToken(token);
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _notificationStatus =
               'Не вдалося увімкнути сповіщення. Перевірте з’єднання.',
         );
+      }
     }
   }
 
@@ -334,11 +338,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         );
       }
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _notificationStatus =
               'Не вдалося оновити обрані групи сповіщень.',
         );
+      }
     }
   }
 
