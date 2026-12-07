@@ -1,10 +1,14 @@
 using System.Net;
+using System.Text.Json;
+using System.Web;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Logging;
 
 public sealed class Functions(ScheduleService schedules, ILogger<Functions> logger)
 {
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
     [Function("GetSchedule")]
     public async Task<HttpResponseData> GetSchedule(
         [HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "schedule")] HttpRequestData request,
@@ -22,6 +26,42 @@ public sealed class Functions(ScheduleService schedules, ILogger<Functions> logg
         response.Headers.Add("Content-Type", "application/json; charset=utf-8");
         await response.WriteStringAsync(payload, cancellationToken);
         return response;
+    }
+
+    [Function("GetScheduleChanges")]
+    public async Task<HttpResponseData> GetScheduleChanges(
+        [HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "changes")] HttpRequestData request,
+        CancellationToken cancellationToken)
+    {
+        var query = HttpUtility.ParseQueryString(request.Url.Query);
+        var groups = query.GetValues("groups") ?? [];
+        var limit = int.TryParse(query["limit"], out var requestedLimit) ? requestedLimit : 100;
+        var changes = await schedules.GetChangesAsync(groups, limit, cancellationToken);
+        var response = request.CreateResponse(HttpStatusCode.OK);
+        response.Headers.Add("Cache-Control", "no-store");
+        response.Headers.Add("Access-Control-Allow-Origin", "*");
+        var body = new
+        {
+            changes = changes.Select(change => new
+            {
+                id = change.Id,
+                scheduleDate = change.ScheduleDate.ToString("yyyy-MM-dd"),
+                group = change.GroupName,
+                previousSchedule = ParseSchedule(change.BeforeSchedule),
+                currentSchedule = ParseSchedule(change.AfterSchedule),
+                detectedAt = change.DetectedAt,
+            }),
+        };
+        response.Headers.Add("Content-Type", "application/json; charset=utf-8");
+        await response.WriteStringAsync(JsonSerializer.Serialize(body, JsonOptions), cancellationToken);
+        return response;
+    }
+
+    private static JsonElement? ParseSchedule(string? payload)
+    {
+        if (payload is null) return null;
+        using var document = JsonDocument.Parse(payload);
+        return document.RootElement.Clone();
     }
 
     [Function("RefreshSchedule")]

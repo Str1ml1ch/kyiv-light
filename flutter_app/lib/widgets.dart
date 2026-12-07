@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart' hide Interval;
 
 import 'schedule.dart';
@@ -11,6 +13,71 @@ class Palette {
   static const accent = Color(0xFFFACC15);
   static const onAccent = Color(0xFF1C1400);
   static const text = Color(0xFFF8FAFC);
+}
+
+class BrandLogo extends StatelessWidget {
+  const BrandLogo({super.key, this.size = 48});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(size * 0.3),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF17233B), Color(0xFF0D1426)],
+        ),
+        border: Border.all(color: Palette.border),
+        boxShadow: const [
+          BoxShadow(color: Color(0x3322D3EE), blurRadius: 18, offset: Offset(0, 5)),
+        ],
+      ),
+      child: CustomPaint(painter: _BrandLogoPainter()),
+    );
+  }
+}
+
+class _BrandLogoPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final unit = size.shortestSide;
+    canvas.drawCircle(center, unit * 0.38, Paint()..color = const Color(0x33FACC15));
+    canvas.drawCircle(center, unit * 0.30, Paint()..color = const Color(0xFF19B7C9));
+
+    final ray = Paint()
+      ..color = Palette.accent
+      ..strokeWidth = unit * 0.045
+      ..strokeCap = StrokeCap.round;
+    for (var index = 0; index < 12; index++) {
+      final angle = index * math.pi / 6;
+      final inner = unit * 0.39;
+      final outer = unit * 0.46;
+      canvas.drawLine(
+        Offset(center.dx + inner * math.cos(angle), center.dy + inner * math.sin(angle)),
+        Offset(center.dx + outer * math.cos(angle), center.dy + outer * math.sin(angle)),
+        ray,
+      );
+    }
+
+    final bolt = Path()
+      ..moveTo(size.width * 0.56, size.height * 0.20)
+      ..lineTo(size.width * 0.34, size.height * 0.54)
+      ..lineTo(size.width * 0.48, size.height * 0.54)
+      ..lineTo(size.width * 0.41, size.height * 0.80)
+      ..lineTo(size.width * 0.68, size.height * 0.43)
+      ..lineTo(size.width * 0.54, size.height * 0.43)
+      ..close();
+    canvas.drawPath(bolt, Paint()..color = const Color(0xFF080D19));
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 Color stateColor(PowerState state) => switch (state) {

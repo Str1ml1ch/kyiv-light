@@ -2,12 +2,6 @@
 
 This is the Flutter Android app. It loads schedule data from `GET /api/schedule` on the .NET Azure Functions service at `https://light-schedule-bzexa5bzb0ceath6.polandcentral-01.azurewebsites.net`.
 
-## Firebase
+Favorites are stored on this device. No account or sign-in is required. The **Монітор змін** tab shows schedule updates for favorited groups, including tomorrow when the source publishes it.
 
-The app is registered in Firebase project `light-kyiv` as `com.kyivregion.kyiv_light`. Android Firebase settings are in `android/app/google-services.json`; Firebase Core, Authentication, and Firestore initialize at startup.
-
-Email/password and Google sign-in are available from **Увійти для синхронізації обраних**. Signed-in users store their favorite outage groups in their private `users/{uid}` Firestore document. Favorites remain available locally and sync to that account.
-
-The default Firestore database is in `europe-central2` (Warsaw). The repository root contains `firebase.json`, `firestore.rules`, and `firestore.indexes.json`. After authenticating the Firebase CLI to the `light-kyiv` project, deploy the rules with `firebase deploy --only firestore:rules --project light-kyiv` from the repository root.
-
-Enable Email/Password and Google under **Firebase Console → Authentication → Sign-in method**. Register the Android signing certificate SHA-1 for each build flavor in Firebase Project settings, then download a refreshed `google-services.json` if Firebase adds OAuth client entries. Keep any service-account key used by Azure out of Git and out of the app.
+The history comes from `GET /api/changes?groups=1.1&groups=6.2` on the .NET Functions service. The service keeps the latest payload in `ScheduleSnapshots` and appends detected date/group changes to `ScheduleChanges`.

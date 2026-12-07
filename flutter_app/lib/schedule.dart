@@ -137,6 +137,91 @@ class Schedule {
   }
 }
 
+class ScheduleChange {
+  const ScheduleChange({
+    required this.id,
+    required this.scheduleDate,
+    required this.group,
+    required this.detectedAt,
+    required this.previousSchedule,
+    required this.currentSchedule,
+  });
+
+  final int id;
+  final String scheduleDate;
+  final String group;
+  final DateTime detectedAt;
+  final Map<String, dynamic>? previousSchedule;
+  final Map<String, dynamic>? currentSchedule;
+
+  factory ScheduleChange.fromJson(Map<String, dynamic> json) {
+    Map<String, dynamic>? schedule(Object? value) => value is Map
+        ? Map<String, dynamic>.from(value)
+        : null;
+
+    return ScheduleChange(
+      id: json['id'] as int,
+      scheduleDate: json['scheduleDate'] as String,
+      group: json['group'] as String,
+      detectedAt: DateTime.parse(json['detectedAt'] as String),
+      previousSchedule: schedule(json['previousSchedule']),
+      currentSchedule: schedule(json['currentSchedule']),
+    );
+  }
+}
+
+class ScheduleTransition {
+  const ScheduleTransition(this.before, this.after, this.start, this.end);
+
+  final PowerState before;
+  final PowerState after;
+  final int start;
+  final int end;
+}
+
+List<ScheduleTransition> scheduleTransitions(ScheduleChange change) {
+  final before = change.previousSchedule;
+  final after = change.currentSchedule;
+  if (before == null || after == null) return const [];
+
+  final previousStates = <PowerState>[];
+  final currentStates = <PowerState>[];
+  for (var hour = 1; hour <= 24; hour++) {
+    previousStates.addAll(halves(before['$hour']));
+    currentStates.addAll(halves(after['$hour']));
+  }
+
+  final result = <ScheduleTransition>[];
+  int? start;
+  PowerState? oldState;
+  PowerState? newState;
+  void flush(int end) {
+    if (start != null && oldState != null && newState != null) {
+      result.add(ScheduleTransition(oldState!, newState!, start!, end));
+    }
+    start = null;
+    oldState = null;
+    newState = null;
+  }
+
+  for (var slot = 0; slot < 48; slot++) {
+    final oldValue = previousStates[slot];
+    final newValue = currentStates[slot];
+    if (oldValue == newValue) {
+      flush(slot);
+      continue;
+    }
+    if (start == null || oldState != oldValue || newState != newValue) {
+      flush(slot);
+      start = slot;
+      oldState = oldValue;
+      newState = newValue;
+    }
+  }
+  flush(48);
+  return result;
+}
+
 Schedule parseSchedule(Object? payload) {
   if (payload is! Map<String, dynamic>) {
     throw const FormatException('Невідомий формат даних графіка.');

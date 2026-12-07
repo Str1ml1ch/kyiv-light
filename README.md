@@ -1,5 +1,7 @@
 # Kyiv Region Light Monitor
 
+The Android Flutter app keeps favorites locally and includes a **Монітор змін** tab for schedule updates to favorite groups. The .NET Functions timer stores the latest schedule and appends date/group change records, including newly published tomorrow schedules.
+
 An Expo React Native app for DTEK Kyiv **region** outage schedule groups 6.1 and 5.1. Select either group; the choice is saved on the device.
 
 ## Run

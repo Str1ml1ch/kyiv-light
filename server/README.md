@@ -1,6 +1,8 @@
 # Light schedule API (.NET)
 
-This .NET 10 Azure Functions isolated-worker app uses Entity Framework Core with Azure SQL. A timer function fetches the [uapowerguardkit outage-data mirror](https://github.com/uapowerguardkit/outage-data-ua) every 10 minutes and stores the latest validated JSON payload in `ScheduleSnapshots`. `GET /api/schedule` returns that payload in the format consumed by the mobile and web clients. Notification registration and delivery have been removed.
+This .NET 10 Azure Functions isolated-worker app uses Entity Framework Core with Azure SQL. A timer function fetches the [uapowerguardkit outage-data mirror](https://github.com/uapowerguardkit/outage-data-ua) every 10 minutes and stores the latest validated JSON payload in `ScheduleSnapshots`. Each refresh compares today and tomorrow with the previous snapshot, appending one `ScheduleChanges` record for each changed group and date. Newly published and withdrawn schedules are recorded too. The first snapshot establishes the baseline.
+
+`GET /api/schedule` returns the latest payload in the format consumed by the clients. `GET /api/changes?groups=1.1&groups=6.2&limit=100` returns the newest history entries for the requested favorite groups. The history is append-only; the Functions app creates its table idempotently so existing databases receive it without replacing `ScheduleSnapshots`. Notification registration and delivery have been removed.
 
 ## Configuration
 

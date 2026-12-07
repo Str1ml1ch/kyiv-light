@@ -2,16 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show HttpException;
 
-import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:material_ui/material_ui.dart' hide Interval;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import 'firebase_config.dart';
-import 'account_dialog.dart';
-import 'account_service.dart';
 import 'schedule.dart';
 import 'widgets.dart';
 
@@ -21,11 +16,13 @@ final dtekUrl = Uri.parse('https://www.dtek-krem.com.ua/ua/shutdowns');
 const groupKey = 'kyiv-region-group';
 const favoritesKey = 'kyiv-region-favorites';
 const refreshEvery = Duration(seconds: 10);
+const refreshChangesEvery = Duration(minutes: 1);
 const requestTimeout = Duration(seconds: 9);
+const scheduleChangesApiUrl =
+    'https://light-schedule-bzexa5bzb0ceath6.polandcentral-01.azurewebsites.net/api/changes';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp(options: FirebaseConfig.android);
   runApp(const LightApp());
 }
 
@@ -71,13 +68,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   SharedPreferences? _prefs;
   Timer? _ticker;
   Timer? _poller;
+  Timer? _changesPoller;
   bool _inFlight = false;
+  bool _changesInFlight = false;
+  bool _changesRefreshQueued = false;
   bool _groupChanged = false;
   bool _favoritesChanged = false;
-  String? _accountStatus;
-  AccountService? _account;
-  StreamSubscription<User?>? _authSubscription;
-  User? _user;
 
   int _tab = 0;
   bool _tomorrow = false;
@@ -86,6 +82,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _storageReady = false;
   String? _storageError;
   Schedule? _schedule;
+  List<ScheduleChange> _changes = [];
+  bool _changesLoading = true;
+  String? _changesError;
   String? _error;
   DateTime? _checkedAt;
   DateTime _now = DateTime.now();
@@ -94,10 +93,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (Firebase.apps.isNotEmpty) {
-      _account = AccountService();
-      _authSubscription = _account!.authChanges.listen(_onAuthChanged);
-    }
     _loadPrefs();
     _start();
   }
@@ -105,7 +100,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _authSubscription?.cancel();
     _stop();
     _client.close();
     super.dispose();
@@ -127,12 +121,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (mounted) setState(() => _now = DateTime.now());
     });
     _poller = Timer.periodic(refreshEvery, (_) => _refresh());
+    _changesPoller = Timer.periodic(refreshChangesEvery, (_) => _refreshChanges());
     _refresh();
+    _refreshChanges();
   }
 
   void _stop() {
     _ticker?.cancel();
     _poller?.cancel();
+    _changesPoller?.cancel();
   }
 
   Future<void> _loadPrefs() async {
@@ -159,56 +156,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } finally {
       if (mounted) setState(() => _storageReady = true);
     }
-    final user = _account?.currentUser;
-    if (user != null) await _loadCloudFavorites(user);
-  }
-
-  Future<void> _onAuthChanged(User? user) async {
-    if (!mounted) return;
-    setState(() => _user = user);
-    if (user != null && _storageReady) await _loadCloudFavorites(user);
-  }
-
-  Future<void> _loadCloudFavorites(User user) async {
-    final account = _account;
-    if (account == null) return;
-    try {
-      final remote = await account.readFavorites(user.uid);
-      if (remote == null) {
-        await account.saveFavorites(user.uid, List<String>.of(_favorites));
-        return;
-      }
-      final favorites = groups.where(remote.contains).toList();
-      _favoritesChanged = true;
-      if (mounted) setState(() => _favorites = favorites);
-      await _save((prefs) => prefs.setStringList(favoritesKey, favorites));
-    } catch (_) {
-      if (mounted) {
-        setState(
-          () => _accountStatus =
-              'Не вдалося завантажити обрані групи з хмари.',
-        );
-      }
-    }
-  }
-
-  Future<void> _showAccountDialog() async {
-    final account = _account;
-    if (account == null) return;
-    await showDialog<void>(
-      context: context,
-      builder: (_) => AccountDialog(account: account),
-    );
-  }
-
-  Future<void> _signOut() async {
-    try {
-      await _account?.signOut();
-    } catch (_) {
-      if (mounted) {
-        setState(() => _accountStatus = 'Не вдалося вийти з акаунта.');
-      }
-    }
+    if (_favorites.isNotEmpty) await _refreshChanges();
   }
 
   Future<void> _save(
@@ -240,22 +188,72 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         .toList();
     setState(() => _favorites = next);
     _save((prefs) => prefs.setStringList(favoritesKey, next));
-    final user = _user;
-    if (user != null) {
-      _account?.saveFavorites(user.uid, next).catchError((_) {
-        if (mounted) {
-          setState(
-            () => _accountStatus =
-                'Не вдалося зберегти обрані групи у хмарі.',
-          );
-        }
-      });
-    }
+    unawaited(_refreshChanges());
   }
 
   void _openGroup(String value) {
     _selectGroup(value);
     setState(() => _tab = 1);
+  }
+
+  Future<void> _refreshChanges() async {
+    if (_favorites.isEmpty) {
+      if (mounted) setState(() {
+        _changes = [];
+        _changesLoading = false;
+        _changesError = null;
+      });
+      if (_changesInFlight) _changesRefreshQueued = true;
+      return;
+    }
+    if (_changesInFlight) {
+      _changesRefreshQueued = true;
+      return;
+    }
+
+    _changesInFlight = true;
+    try {
+      final uri = Uri.parse(scheduleChangesApiUrl).replace(
+        queryParameters: {'groups': _favorites, 'limit': '100'},
+      );
+      final response = await _client
+          .get(uri, headers: const {'Cache-Control': 'no-cache'})
+          .timeout(requestTimeout);
+      if (response.statusCode != 200) {
+        throw HttpException('HTTP ${response.statusCode}');
+      }
+      final payload = jsonDecode(utf8.decode(response.bodyBytes));
+      final rows = payload is Map<String, dynamic> ? payload['changes'] : null;
+      if (rows is! List) {
+        throw const FormatException('Невідомий формат історії змін.');
+      }
+      final parsed = rows
+          .whereType<Map>()
+          .map((row) => ScheduleChange.fromJson(Map<String, dynamic>.from(row)))
+          .toList();
+      if (mounted) setState(() {
+        _changes = parsed;
+        _changesLoading = false;
+        _changesError = null;
+      });
+    } catch (error) {
+      if (mounted) setState(() {
+        _changesLoading = false;
+        _changesError = error is HttpException
+            ? 'Не вдалося завантажити зміни: ${error.message}.'
+            : 'Не вдалося завантажити історію змін.';
+      });
+    } finally {
+      _changesInFlight = false;
+      if (_changesRefreshQueued) {
+        _changesRefreshQueued = false;
+        if (mounted) unawaited(_refreshChanges());
+      }
+    }
+  }
+
+  Future<void> _refreshMonitor() async {
+    await Future.wait([_refresh(), _refreshChanges()]);
   }
 
   Future<void> _refresh() async {
@@ -313,31 +311,47 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final showTomorrow = _tomorrow && tomorrowDay != null;
 
     final body = <Widget>[
-      const SizedBox(height: 12),
-      const Text(
-        'ДТЕК · КИЇВСЬКА ОБЛАСТЬ',
-        style: TextStyle(
-          color: Palette.accent,
-          fontWeight: FontWeight.w700,
-          fontSize: 12,
-          letterSpacing: 1.6,
-        ),
+      const SizedBox(height: 8),
+      Row(
+        children: [
+          const BrandLogo(size: 56),
+          const SizedBox(width: 14),
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'ДТЕК · КИЇВСЬКА ОБЛАСТЬ',
+                  style: TextStyle(
+                    color: Palette.accent,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 11,
+                    letterSpacing: 1.1,
+                  ),
+                ),
+                SizedBox(height: 3),
+                Text(
+                  'Графік світла',
+                  style: TextStyle(
+                    color: Palette.text,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 27,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
-      const SizedBox(height: 6),
+      const SizedBox(height: 8),
       const Text(
-        'Графік світла',
-        style: TextStyle(
-          color: Palette.text,
-          fontWeight: FontWeight.w800,
-          fontSize: 34,
-        ),
-      ),
-      const Text(
-        'Час у Києві · оновлення кожні 10 секунд',
+        'Час у Києві · актуальний графік із сервера',
         style: TextStyle(color: Palette.muted),
       ),
       ..._notices(schedule),
-      if (schedule != null)
+      if (_tab == 2)
+        ..._changesTab(now)
+      else if (schedule != null)
         ...(_tab == 0
             ? _favoritesTab(
                 schedule,
@@ -371,7 +385,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return Scaffold(
       body: SafeArea(
         child: RefreshIndicator(
-          onRefresh: _refresh,
+          onRefresh: _refreshMonitor,
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
@@ -394,6 +408,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             icon: Icon(Icons.bolt_outlined),
             selectedIcon: Icon(Icons.bolt, color: Palette.accent),
             label: 'Усі групи',
+          ),
+          NavigationDestination(
+            icon: const Icon(Icons.timeline_rounded),
+            selectedIcon: const Icon(Icons.timeline_rounded, color: Palette.accent),
+            label: 'Монітор змін',
           ),
         ],
       ),
@@ -451,38 +470,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
             ],
           ),
-        ),
-      if (_accountStatus != null)
-        Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: Text(
-            _accountStatus!,
-            style: const TextStyle(color: Palette.muted, fontSize: 12),
-          ),
-        ),
-      if (_account != null)
-        Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: _user == null
-              ? OutlinedButton.icon(
-                  onPressed: _showAccountDialog,
-                  icon: const Icon(Icons.account_circle_outlined),
-                  label: const Text('Увійти для синхронізації обраних'),
-                )
-              : Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Синхронізація обраних · ${_user!.email ?? 'Google'}',
-                        style: const TextStyle(
-                          color: Palette.muted,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                    TextButton(onPressed: _signOut, child: const Text('Вийти')),
-                  ],
-                ),
         ),
     ];
   }
@@ -558,6 +545,185 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _favoriteCard(schedule, value, now, tomorrow),
     ];
   }
+
+  List<Widget> _changesTab(KyivTime now) {
+    return [
+      _sectionTitle('Монітор змін'),
+      const Padding(
+        padding: EdgeInsets.only(bottom: 14),
+        child: Text(
+          'Зміни для обраних груп · сервер звіряє графік кожні 10 хвилин',
+          style: TextStyle(color: Palette.muted, height: 1.4),
+        ),
+      ),
+      if (_favorites.isEmpty)
+        Panel(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
+              const Icon(Icons.star_border_rounded, color: Palette.accent, size: 42),
+              const SizedBox(height: 10),
+              const Text(
+                'Спершу оберіть групи',
+                style: TextStyle(color: Palette.text, fontWeight: FontWeight.w700, fontSize: 17),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Тут з’являтимуться зміни графіків для груп, які ви додали в обрані.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Palette.muted, height: 1.4),
+              ),
+              const SizedBox(height: 14),
+              FilledButton(
+                onPressed: () => setState(() => _tab = 1),
+                style: FilledButton.styleFrom(backgroundColor: Palette.accent, foregroundColor: Palette.onAccent),
+                child: const Text('Знайти групи'),
+              ),
+            ],
+          ),
+        )
+      else if (_changesLoading && _changes.isEmpty)
+        const Padding(
+          padding: EdgeInsets.all(28),
+          child: Center(child: CircularProgressIndicator(color: Palette.accent)),
+        )
+      else if (_changesError != null)
+        Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(_changesError!, style: const TextStyle(color: Color(0xFFFDA4AF))),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: () => unawaited(_refreshChanges()),
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text('Спробувати ще'),
+                ),
+              ),
+            ],
+          ),
+        )
+      else if (_changes.isEmpty)
+        Panel(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
+              const Icon(Icons.check_circle_outline_rounded, color: Color(0xFF22C55E), size: 42),
+              const SizedBox(height: 10),
+              const Text(
+                'Поки без змін',
+                style: TextStyle(color: Palette.text, fontWeight: FontWeight.w700, fontSize: 17),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Коли графік сьогодні або на завтра оновиться, тут з’явиться зрозумілий опис змін.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Palette.muted, height: 1.4),
+              ),
+            ],
+          ),
+        )
+      else ...[
+        Text(
+          'ОСТАННІ ЗМІНИ · ${_changes.length}',
+          style: const TextStyle(color: Palette.faint, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1),
+        ),
+        const SizedBox(height: 12),
+        for (final change in _changes) _changeCard(change, now),
+      ],
+    ];
+  }
+
+  Widget _changeCard(ScheduleChange change, KyivTime now) {
+    final dateLabel = change.scheduleDate == now.date
+        ? 'СЬОГОДНІ'
+        : change.scheduleDate == addDay(now.date)
+        ? 'ЗАВТРА'
+        : formatDate(change.scheduleDate);
+    final detected = kyivParts(change.detectedAt);
+    final published = change.previousSchedule == null && change.currentSchedule != null;
+    final removed = change.currentSchedule == null;
+    final badge = published
+        ? 'НОВИЙ ГРАФІК'
+        : removed
+        ? 'ГРАФІК ЗНЯТО'
+        : 'ЗМІНА ГРАФІКА';
+
+    return Panel(
+      padding: const EdgeInsets.all(17),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Група ${change.group}', style: const TextStyle(color: Palette.text, fontWeight: FontWeight.w800, fontSize: 19)),
+                    const SizedBox(height: 3),
+                    Text('$dateLabel · перевірено о ${twoDigits(detected.hour)}:${twoDigits(detected.minute)}',
+                        style: const TextStyle(color: Palette.muted, fontSize: 12)),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(color: const Color(0xFF2A2410), borderRadius: BorderRadius.circular(20)),
+                child: Text(badge, style: const TextStyle(color: Palette.accent, fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.6)),
+              ),
+            ],
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 13),
+            child: Divider(height: 1, color: Palette.border),
+          ),
+          if (published) ...[
+            const Text('Опубліковано графік', style: TextStyle(color: Palette.text, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            for (final range in stateRanges(intervals(change.currentSchedule!)).take(3))
+              Padding(
+                padding: const EdgeInsets.only(top: 5),
+                child: Text('${rangePrefix(range.key)}: ${range.value}', style: TextStyle(color: stateColor(range.key), fontSize: 13, height: 1.35)),
+              ),
+          ] else if (removed)
+            const Text('Графік прибрали з джерела.', style: TextStyle(color: Palette.muted, height: 1.4))
+          else ...[
+            const Text('Зміни в графіку', style: TextStyle(color: Palette.text, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 6),
+            for (final transition in scheduleTransitions(change))
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      margin: const EdgeInsets.only(top: 5),
+                      decoration: BoxDecoration(color: stateColor(transition.after), shape: BoxShape.circle),
+                    ),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('${formatTime(transition.start)}–${formatTime(transition.end)}', style: const TextStyle(color: Palette.text, fontWeight: FontWeight.w700)),
+                          Text('${stateShort(transition.before)} → ${stateShort(transition.after)}', style: TextStyle(color: stateColor(transition.after), fontSize: 12)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  String twoDigits(int value) => value.toString().padLeft(2, '0');
 
   Interval? _currentInterval(List<Interval>? list, int slot) {
     if (list == null) return null;
