@@ -233,6 +233,9 @@ function FavoriteCard({ group, schedule, current, now, tomorrow, onOpen, onToggl
   const { list, interval, slot, status } = groupStatus(schedule, group, current);
   const tomorrowData = getGroupDay(tomorrow, group);
   const tomorrowList = tomorrowData ? intervals(tomorrowData) : null;
+  const visibleList = tomorrow ? tomorrowList : list;
+  const duration = state => (visibleList || []).filter(item => item.state === state)
+    .reduce((total, item) => total + item.end - item.start, 0);
   let subtitle;
   if (!tomorrow) subtitle = interval ? `Зараз до ${formatTime(interval.end)}` : 'На сьогодні немає даних';
   else subtitle = tomorrowList ? 'Графік на завтра' : 'На завтра немає даних';
@@ -248,10 +251,21 @@ function FavoriteCard({ group, schedule, current, now, tomorrow, onOpen, onToggl
       </View>
       <Countdown schedule={schedule} group={group} current={current} now={now} />
       <View style={styles.spacer} />
-      <Timeline list={tomorrow ? tomorrowList : list} slot={tomorrow ? undefined : slot} />
-      {tomorrow && tomorrowList && stateRanges(tomorrowList).map(([state, text]) => (
-        <Text key={state} style={[styles.ranges, { color: COLORS[state] }]}>{RANGE_PREFIX[state]}: {text}</Text>
-      ))}
+      <Timeline list={visibleList} slot={tomorrow ? undefined : slot} />
+      {visibleList && <>
+        <Text style={styles.favoriteTotals}>Світло є: {(duration('on') / 2).toLocaleString('uk-UA')} год · без світла: {(duration('off') / 2).toLocaleString('uk-UA')} год</Text>
+        {stateRanges(visibleList).map(([state, text]) => (
+          <Text key={state} style={[styles.ranges, { color: COLORS[state] }]}>{RANGE_PREFIX[state]}: {text}</Text>
+        ))}
+        {visibleList.map(item => (
+          <View key={item.start} style={styles.interval}>
+            <View style={[styles.bar, { backgroundColor: COLORS[item.state] }]} />
+            <View><Text style={styles.intervalTime}>{formatTime(item.start)} – {formatTime(item.end)}</Text>
+              <Text style={[styles.intervalLabel, { color: COLORS[item.state] }]}>{LABELS[item.state]}</Text></View>
+          </View>
+        ))}
+      </>}
+      {!visibleList && <Text style={styles.muted}>Немає графіка для цієї групи.</Text>}
     </Pressable>
   );
 }
@@ -660,6 +674,7 @@ const styles = StyleSheet.create({
   heroGroup: { color: '#cbd5e1', fontWeight: '700', fontSize: 14 },
   heroStatus: { fontSize: 22, fontWeight: '800', marginVertical: 4 },
   interval: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 7 },
+  favoriteTotals: { color: '#e2e8f0', fontSize: 14, fontWeight: '700', marginTop: 12, marginBottom: 4 },
   countdown: { marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#ffffff1a' },
   countdownLarge: { marginTop: 16, paddingTop: 14 },
   countLabel: { color: '#94a3b8', fontSize: 12, fontWeight: '600' },
