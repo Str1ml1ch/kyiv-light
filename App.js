@@ -7,11 +7,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GROUPS, addDay, formatTime, getGroupDay, intervals, kyivParts, nextChange, parseSchedule, secondsUntilSlot } from './schedule';
 
 const SCHEDULE_API_URL = process.env.EXPO_PUBLIC_SCHEDULE_API_URL || 'https://light-schedule-bzexa5bzb0ceath6.polandcentral-01.azurewebsites.net/api/schedule';
+const CHANGES_API_URL = process.env.EXPO_PUBLIC_SCHEDULE_CHANGES_API_URL || 'https://light-schedule-bzexa5bzb0ceath6.polandcentral-01.azurewebsites.net/api/changes';
 const DTEK_URL = 'https://www.dtek-krem.com.ua/ua/shutdowns';
 const STORAGE_KEY = 'kyiv-region-group';
 const FAVORITES_KEY = 'kyiv-region-favorites';
 const REFRESH_MS = 10000;
 const REQUEST_TIMEOUT_MS = 9000;
+const CHANGES_REFRESH_MS = 60000;
 
 const LABELS = {
   on: 'За графіком світло є',
@@ -27,6 +29,11 @@ const COUNTDOWN_LABELS = {
   maybe: 'До можливого відключення',
   on: 'До появи світла',
   unknown: 'До зміни графіка',
+};
+const CHANGE_STATES = {
+  yes: ['on', 'on'], no: ['off', 'off'], maybe: ['maybe', 'maybe'],
+  first: ['off', 'on'], second: ['on', 'off'],
+  mfirst: ['maybe', 'on'], msecond: ['on', 'maybe'],
 };
 
 function pad(value) {
@@ -51,6 +58,82 @@ function parseFavorites(value) {
   } catch {
     return [];
   }
+}
+
+function changeLabel(before, after) {
+  if (before === null && after !== null) return 'НОВИЙ ГРАФІК';
+  if (after === null) return 'ГРАФІК ЗНЯТО';
+  return 'ЗМІНА ГРАФІКА';
+}
+
+function changeWindows(before, after) {
+  if (!before || !after) return [];
+  const slots = day => Array.from({ length: 48 }, (_, index) => {
+    const code = day[String(Math.floor(index / 2) + 1)];
+    return (CHANGE_STATES[code] || ['unknown', 'unknown'])[index % 2];
+  });
+  const previous = slots(before);
+  const current = slots(after);
+  const result = [];
+  let start = null;
+  let pair = null;
+  const formatSlot = value => `${pad(Math.floor(value / 2))}:${value % 2 ? '30' : '00'}`;
+  for (let index = 0; index <= 48; index += 1) {
+    const nextPair = index < 48 && previous[index] !== current[index]
+      ? `${previous[index]}:${current[index]}` : null;
+    if (nextPair !== pair) {
+      if (pair !== null) result.push({
+        time: `${formatSlot(start)}–${formatSlot(index)}`,
+        before: pair.split(':')[0], after: pair.split(':')[1],
+      });
+      start = nextPair === null ? null : index;
+      pair = nextPair;
+    }
+  }
+  return result;
+}
+
+function changeDateLabel(value, now) {
+  if (value === now.date) return 'СЬОГОДНІ';
+  if (value === addDay(now.date)) return 'ЗАВТРА';
+  return formatDate(value);
+}
+
+function ChangeCard({ change, now }) {
+  const label = changeLabel(change.previousSchedule, change.currentSchedule);
+  const windows = changeWindows(change.previousSchedule, change.currentSchedule);
+  const detected = new Date(change.detectedAt);
+  const detectedTime = new Intl.DateTimeFormat('uk-UA', {
+    timeZone: 'Europe/Kyiv', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).format(detected);
+  return (
+    <View style={styles.card}>
+      <View style={styles.changeHeader}>
+        <View style={styles.flex}>
+          <Text style={styles.cardGroup}>Група {change.group}</Text>
+          <Text style={styles.muted}>{changeDateLabel(change.scheduleDate, now)} · перевірено о {detectedTime}</Text>
+        </View>
+        <Text style={styles.changeBadge}>{label}</Text>
+      </View>
+      <View style={styles.changeDivider} />
+      {change.previousSchedule === null && change.currentSchedule !== null ? (
+        <Text style={styles.changeSummary}>Опубліковано новий графік для цієї групи.</Text>
+      ) : change.currentSchedule === null ? (
+        <Text style={styles.muted}>Графік прибрали з джерела.</Text>
+      ) : windows.length ? windows.slice(0, 5).map((window, index) => (
+        <View key={`${window.time}-${index}`} style={styles.changeWindow}>
+          <View style={[styles.changeDot, { backgroundColor: COLORS[window.after] }]} />
+          <View style={styles.flex}>
+            <Text style={styles.intervalTime}>{window.time}</Text>
+            <Text style={[styles.changeTransition, { color: COLORS[window.after] }]}>
+              {SHORT_LABELS[window.before]} → {SHORT_LABELS[window.after]}
+            </Text>
+          </View>
+        </View>
+      )) : <Text style={styles.muted}>Дані графіка оновилися.</Text>}
+      {windows.length > 5 && <Text style={styles.meta}>Ще {windows.length - 5} змін у цьому графіку.</Text>}
+    </View>
+  );
 }
 
 function groupStatus(schedule, group, current) {
@@ -187,6 +270,9 @@ export default function App() {
   const [storageReady, setStorageReady] = useState(false);
   const [storageError, setStorageError] = useState('');
   const [schedule, setSchedule] = useState(null);
+  const [changes, setChanges] = useState([]);
+  const [changesLoading, setChangesLoading] = useState(true);
+  const [changesError, setChangesError] = useState('');
   const [error, setError] = useState('');
   const [checkedAt, setCheckedAt] = useState(null);
   const [now, setNow] = useState(new Date());
@@ -286,6 +372,52 @@ export default function App() {
     };
   }, [active, refreshKey]);
 
+  useEffect(() => {
+    if (!active || !storageReady) return undefined;
+    let stopped = false;
+    let controller = null;
+    let timeout = null;
+    async function refreshChanges() {
+      if (favorites.length === 0) {
+        setChanges([]);
+        setChangesError('');
+        setChangesLoading(false);
+        return;
+      }
+      setChangesLoading(true);
+      controller = new AbortController();
+      timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      try {
+        const query = favorites.map(value => `groups=${encodeURIComponent(value)}`).join('&');
+        const response = await fetch(`${CHANGES_API_URL}?${query}&limit=100&t=${Date.now()}`, {
+          cache: 'no-store', signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const payload = await response.json();
+        if (!Array.isArray(payload?.changes)) throw new Error('Невідомий формат історії змін.');
+        if (!stopped) {
+          setChanges(payload.changes.filter(change => change && typeof change.id === 'number'));
+          setChangesError('');
+        }
+      } catch (err) {
+        if (!stopped && err.name !== 'AbortError') {
+          setChangesError(`Не вдалося завантажити зміни: ${err.message}.`);
+        }
+      } finally {
+        clearTimeout(timeout);
+        if (!stopped) setChangesLoading(false);
+      }
+    }
+    refreshChanges();
+    const timer = setInterval(refreshChanges, CHANGES_REFRESH_MS);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      clearTimeout(timeout);
+      if (controller) controller.abort();
+    };
+  }, [active, favorites, storageReady, refreshKey]);
+
   const current = kyivParts(now);
   const selected = groupStatus(schedule, group, current);
   const today = schedule?.days.find(day => day.date === current.date);
@@ -372,6 +504,48 @@ export default function App() {
     </>
   );
 
+  const changesTab = (
+    <>
+      <Text style={styles.sectionTitle}>Монітор змін</Text>
+      <Text style={styles.muted}>Історія графіків для обраних груп · оновлення щохвилини</Text>
+      {favorites.length === 0 ? (
+        <View style={styles.empty}>
+          <Text style={styles.emptyStar}>☆</Text>
+          <Text style={styles.emptyTitle}>Спершу оберіть групи</Text>
+          <Text style={styles.muted}>Тут з’являтимуться зміни графіків для ваших обраних груп.</Text>
+          <Pressable style={styles.primary} onPress={() => setTab('all')} accessibilityRole="button">
+            <Text style={styles.primaryText}>Обрати групи</Text>
+          </Pressable>
+        </View>
+      ) : changesLoading && changes.length === 0 ? (
+        <ActivityIndicator size="large" color="#facc15" style={styles.loading} />
+      ) : changesError ? (
+        <View style={styles.card}>
+          <Text style={styles.warning}>{changesError}</Text>
+          <Pressable style={styles.refresh} onPress={() => setRefreshKey(key => key + 1)} accessibilityRole="button">
+            <Text style={styles.refreshText}>Спробувати ще</Text>
+          </Pressable>
+        </View>
+      ) : changes.length === 0 ? (
+        <View style={styles.empty}>
+          <Text style={styles.emptyStar}>✓</Text>
+          <Text style={styles.emptyTitle}>Поки без змін</Text>
+          <Text style={styles.muted}>Нові або змінені графіки для обраних груп з’являться тут.</Text>
+        </View>
+      ) : (
+        <>
+          <Text style={styles.sectionTitle}>ОСТАННІ ЗМІНИ · {changes.length}</Text>
+          {changes.map(change => <ChangeCard key={change.id} change={change} now={current} />)}
+        </>
+      )}
+      {favorites.length > 0 && !changesError && (
+        <Pressable style={styles.refresh} onPress={() => setRefreshKey(key => key + 1)} accessibilityRole="button">
+          <Text style={styles.refreshText}>Оновити зміни</Text>
+        </Pressable>
+      )}
+    </>
+  );
+
   return (
     <SafeAreaView style={styles.safe}>
       <StatusBar barStyle="light-content" />
@@ -380,7 +554,7 @@ export default function App() {
         <Text style={styles.title}>Графік світла</Text>
         <Text style={styles.muted}>Час у Києві · оновлення кожні 10 секунд</Text>
         {notices}
-        {tab === 'favorites' ? favoritesTab : allTab}
+        {tab === 'favorites' ? favoritesTab : tab === 'all' ? allTab : changesTab}
         {schedule && <>
           <Text style={styles.meta}>Графік ДТЕК: {schedule.updated || 'час не вказано'} (Київ)</Text>
           <Text style={styles.meta}>Дзеркало оновлено: {schedule.mirrorUpdated || 'час не вказано'}</Text>
@@ -393,7 +567,7 @@ export default function App() {
         <Text style={styles.link} onPress={() => Linking.openURL(DTEK_URL).catch(() => setError('Не вдалося відкрити сайт ДТЕК.'))}>Відкрити офіційний сайт ДТЕК ↗</Text>
       </ScrollView>
       <View style={styles.tabBar}>
-        {[['favorites', '★', `Обрані${favorites.length ? ` · ${favorites.length}` : ''}`], ['all', '⚡', 'Усі групи']].map(([key, icon, label]) => (
+        {[['favorites', '★', `Обрані${favorites.length ? ` · ${favorites.length}` : ''}`], ['all', '⚡', 'Усі групи'], ['changes', '↻', 'Монітор змін']].map(([key, icon, label]) => (
           <Pressable key={key} onPress={() => setTab(key)} style={[styles.tab, tab === key && styles.tabActive]}
             accessibilityRole="tab" accessibilityState={{ selected: tab === key }}>
             <Text style={[styles.tabIcon, tab === key && styles.tabTextActive]}>{icon}</Text>
@@ -427,6 +601,13 @@ const styles = StyleSheet.create({
   alertTitle: { color: '#fde68a', fontWeight: '700', marginBottom: 6 },
   alertText: { color: '#fef3c7', lineHeight: 20 },
   card: { backgroundColor: '#111a2e', borderRadius: 20, padding: 16, marginBottom: 12, borderWidth: 1, borderColor: '#1e2a44' },
+  changeHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  changeBadge: { color: '#facc15', fontSize: 9, fontWeight: '800', letterSpacing: 0.4, backgroundColor: '#2a2410', paddingHorizontal: 8, paddingVertical: 6, borderRadius: 999, overflow: 'hidden' },
+  changeDivider: { height: 1, backgroundColor: '#ffffff1a', marginVertical: 13 },
+  changeSummary: { color: '#f8fafc', fontWeight: '700' },
+  changeWindow: { flexDirection: 'row', alignItems: 'flex-start', gap: 9, paddingVertical: 7 },
+  changeDot: { width: 8, height: 8, borderRadius: 4, marginTop: 5 },
+  changeTransition: { fontSize: 12, marginTop: 2 },
   cardGroup: { color: '#f8fafc', fontWeight: '800', fontSize: 20 },
   cardTitle: { color: '#f8fafc', fontWeight: '700', fontSize: 16, marginBottom: 12 },
   pill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999 },
@@ -476,9 +657,9 @@ const styles = StyleSheet.create({
   footer: { color: '#64748b', fontSize: 12, lineHeight: 19, marginTop: 20 },
   link: { color: '#93c5fd', marginTop: 12 },
   tabBar: { flexDirection: 'row', gap: 8, padding: 10, backgroundColor: '#0d1426', borderTopWidth: 1, borderTopColor: '#1e2a44' },
-  tab: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 12, borderRadius: 14 },
+  tab: { flex: 1, flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3, paddingVertical: 10, borderRadius: 14 },
   tabActive: { backgroundColor: '#2a2410' },
   tabIcon: { color: '#64748b', fontSize: 16 },
-  tabText: { color: '#64748b', fontWeight: '700', fontSize: 14 },
+  tabText: { color: '#64748b', fontWeight: '700', fontSize: 11, textAlign: 'center' },
   tabTextActive: { color: '#facc15' },
 });
