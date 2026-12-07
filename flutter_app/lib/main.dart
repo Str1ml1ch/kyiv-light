@@ -777,6 +777,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return null;
   }
 
+  String _scheduleHours(List<Interval> list, PowerState state) {
+    final minutes = list.where((item) => item.state == state)
+        .fold<int>(0, (total, item) => total + (item.end - item.start) * 30);
+    final hours = minutes ~/ 60;
+    final remainder = minutes % 60;
+    if (remainder == 0) return '$hours год';
+    if (hours == 0) return '$remainder хв';
+    return '$hours год $remainder хв';
+  }
+
   Widget _favoriteCard(
     Schedule schedule,
     String value,
@@ -788,6 +798,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final interval = _currentInterval(todayList, now.slot);
     final tomorrowData = tomorrow?.forGroup(value);
     final tomorrowList = tomorrowData == null ? null : intervals(tomorrowData);
+    final visibleList = tomorrow != null ? tomorrowList : todayList;
     final subtitle = tomorrow == null
         ? (interval != null
               ? 'Зараз до ${formatTime(interval.end)}'
@@ -827,11 +838,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           Countdown(schedule: schedule, group: value, now: now),
           const SizedBox(height: 14),
           Timeline(
-            list: tomorrow != null ? tomorrowList : todayList,
+            list: visibleList,
             slot: tomorrow != null ? null : now.slot,
           ),
-          if (tomorrow != null && tomorrowList != null)
-            for (final range in stateRanges(tomorrowList))
+          if (visibleList != null) ...[
+            const SizedBox(height: 12),
+            Text('Світло є: ${_scheduleHours(visibleList, PowerState.on)} · без світла: ${_scheduleHours(visibleList, PowerState.off)}', style: const TextStyle(color: Palette.text, fontWeight: FontWeight.w700)),
+            for (final range in stateRanges(visibleList))
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
@@ -843,6 +856,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ),
                 ),
               ),
+            for (final item in visibleList)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 7),
+                child: IntrinsicHeight(child: Row(children: [
+                  Container(width: 4, decoration: BoxDecoration(color: stateColor(item.state), borderRadius: BorderRadius.circular(2))),
+                  const SizedBox(width: 12),
+                  Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('${formatTime(item.start)} – ${formatTime(item.end)}', style: const TextStyle(color: Palette.text, fontWeight: FontWeight.w700, fontSize: 16)),
+                    Text(stateLabel(item.state), style: TextStyle(color: stateColor(item.state), fontSize: 13)),
+                  ]),
+                ])),
+              ),
+          ] else
+            const Padding(padding: EdgeInsets.only(top: 12), child: Text('Немає графіка для цієї групи.', style: TextStyle(color: Palette.muted))),
         ],
       ),
     );
