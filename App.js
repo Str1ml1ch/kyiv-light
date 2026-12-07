@@ -1,25 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, AppState, Linking, Platform, Pressable, SafeAreaView, ScrollView,
+  ActivityIndicator, AppState, Linking, Pressable, SafeAreaView, ScrollView,
   StatusBar, StyleSheet, Text, View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Notifications from 'expo-notifications';
 import { GROUPS, addDay, formatTime, getGroupDay, intervals, kyivParts, nextChange, parseSchedule, secondsUntilSlot } from './schedule';
 
-const DATA_URL = 'https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/kyiv-region.json';
+const SCHEDULE_API_URL = process.env.EXPO_PUBLIC_SCHEDULE_API_URL || 'https://light-schedule-bzexa5bzb0ceath6.polandcentral-01.azurewebsites.net/api/schedule';
 const DTEK_URL = 'https://www.dtek-krem.com.ua/ua/shutdowns';
 const STORAGE_KEY = 'kyiv-region-group';
 const FAVORITES_KEY = 'kyiv-region-favorites';
-const PUSH_TOKEN_KEY = 'kyiv-region-push-token';
 const REFRESH_MS = 10000;
 const REQUEST_TIMEOUT_MS = 9000;
-const NOTIFICATION_API_URL = process.env.EXPO_PUBLIC_NOTIFICATION_API_URL || 'https://light-schedule-bzexa5bzb0ceath6.polandcentral-01.azurewebsites.net';
-const INSTALL_ID_KEY = 'kyiv-region-install-id';
-
-Notifications.setNotificationHandler({ handleNotification: async () => ({
-  shouldShowAlert: true, shouldPlaySound: true, shouldSetBadge: false,
-}) });
 
 const LABELS = {
   on: 'За графіком світло є',
@@ -202,17 +194,13 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const groupChanged = useRef(false);
   const favoritesChanged = useRef(false);
-  const [notificationMessage, setNotificationMessage] = useState('');
-  const [notificationToken, setNotificationToken] = useState(null);
-  const [notificationSyncKey, setNotificationSyncKey] = useState(0);
 
   useEffect(() => {
     let mounted = true;
-    Promise.all([AsyncStorage.getItem(STORAGE_KEY), AsyncStorage.getItem(FAVORITES_KEY), AsyncStorage.getItem(PUSH_TOKEN_KEY)]).then(([savedGroup, savedFavorites, savedToken]) => {
+    Promise.all([AsyncStorage.getItem(STORAGE_KEY), AsyncStorage.getItem(FAVORITES_KEY)]).then(([savedGroup, savedFavorites]) => {
       if (!mounted) return;
       if (!groupChanged.current && GROUPS.includes(savedGroup)) setGroup(savedGroup);
       if (!favoritesChanged.current && savedFavorites) setFavorites(parseFavorites(savedFavorites));
-      if (savedToken) setNotificationToken(savedToken);
     }).catch(() => {
       if (mounted) setStorageError('Не вдалося прочитати збережені дані.');
     }).finally(() => {
@@ -248,66 +236,6 @@ export default function App() {
     setTab('all');
   }
 
-  async function enableNotifications() {
-    if (Platform.OS === 'web') {
-      setNotificationMessage('Для push-повідомлень потрібен фізичний iPhone або Android.');
-      return;
-    }
-    if (!NOTIFICATION_API_URL) {
-      setNotificationMessage('Сервер сповіщень ще не налаштовано.');
-      return;
-    }
-    try {
-      const permissions = await Notifications.getPermissionsAsync();
-      const granted = permissions.granted || (await Notifications.requestPermissionsAsync()).granted;
-      if (!granted) {
-        setNotificationMessage('Дозвольте сповіщення у налаштуваннях телефона.');
-        return;
-      }
-      if (Platform.OS === 'android') {
-        await Notifications.setNotificationChannelAsync('default', {
-          name: 'Сповіщення про графік', importance: Notifications.AndroidImportance.MAX,
-        });
-      }
-      const projectId = '0d5c6da0-80a4-4cc2-9ece-dd832ea29023';
-      const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
-      await AsyncStorage.setItem(PUSH_TOKEN_KEY, token);
-      setNotificationToken(token);
-      setNotificationSyncKey(key => key + 1);
-      setNotificationMessage('Оновлюю сповіщення для обраних груп…');
-    } catch {
-      setNotificationMessage('Не вдалося підключити сповіщення. Перевірте з’єднання та спробуйте ще раз.');
-    }
-  }
-
-  useEffect(() => {
-    if (!notificationToken || !NOTIFICATION_API_URL) return undefined;
-    let cancelled = false;
-    async function syncSubscriptions() {
-      try {
-        let installId = await AsyncStorage.getItem(INSTALL_ID_KEY);
-        if (!installId) {
-          installId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-          await AsyncStorage.setItem(INSTALL_ID_KEY, installId);
-        }
-        const response = await fetch(`${NOTIFICATION_API_URL.replace(/\/$/, '')}/api/subscriptions`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token: notificationToken, installId, groups: favorites }),
-        });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        if (!cancelled) {
-          setNotificationMessage(favorites.length
-            ? `Сповіщення увімкнено лише для обраних груп: ${favorites.join(', ')}.`
-            : 'Сповіщення вимкнено: додайте групи до обраних, щоб отримувати сповіщення.');
-        }
-      } catch {
-        if (!cancelled) setNotificationMessage('Не вдалося оновити групи сповіщень. Перевірте з’єднання.');
-      }
-    }
-    syncSubscriptions();
-    return () => { cancelled = true; };
-  }, [favorites, notificationToken, notificationSyncKey]);
-
   useEffect(() => {
     if (!active) return undefined;
     const ticker = setInterval(() => setNow(new Date()), 1000);
@@ -328,7 +256,7 @@ export default function App() {
       controller = new AbortController();
       timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
       try {
-        const response = await fetch(`${DATA_URL}?t=${Date.now()}`, {
+        const response = await fetch(`${SCHEDULE_API_URL}?t=${Date.now()}`, {
           cache: 'no-store',
           signal: controller.signal,
         });
@@ -371,10 +299,6 @@ export default function App() {
       {!schedule && !error && <ActivityIndicator size="large" color="#facc15" style={styles.loading} />}
       {!!error && <Text style={styles.warning}>{error}{schedule ? ' Показано останні отримані дані.' : ''}</Text>}
       {!!schedule?.sourceError && <Text style={styles.warning}>{schedule.sourceError}</Text>}
-      <Pressable style={styles.notificationButton} onPress={enableNotifications} accessibilityRole="button">
-        <Text style={styles.notificationButtonText}>{notificationToken ? 'Увімкнути сповіщення для обраних' : 'Увімкнути сповіщення'}</Text>
-      </Pressable>
-      {!!notificationMessage && <Text style={styles.meta}>{notificationMessage}</Text>}
       {!!schedule?.attention && (
         <View style={styles.alert}>
           <Text style={styles.alertTitle}>Повідомлення ДТЕК</Text>
@@ -498,8 +422,6 @@ const styles = StyleSheet.create({
   switchTextActive: { color: '#1c1400' },
   switchTextDisabled: { color: '#475569' },
   loading: { margin: 30 },
-  notificationButton: { backgroundColor: '#2a2410', borderRadius: 14, padding: 13, marginTop: 16, alignItems: 'center', borderWidth: 1, borderColor: '#78541c' },
-  notificationButtonText: { color: '#fde68a', fontWeight: '700' },
   warning: { color: '#fda4af', lineHeight: 20, marginTop: 12 },
   alert: { backgroundColor: '#3b2a12', borderRadius: 18, padding: 16, marginTop: 18, borderWidth: 1, borderColor: '#78541c' },
   alertTitle: { color: '#fde68a', fontWeight: '700', marginBottom: 6 },

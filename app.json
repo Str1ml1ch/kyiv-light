@@ -26,20 +26,16 @@
       "bundleIdentifier": "com.kyivregion.lightmonitor",
       "buildNumber": "2",
       "infoPlist": {
-        "NSUserNotificationsUsageDescription": "Сповіщення про зміни графіка та майбутні відключення.",
         "ITSAppUsesNonExemptEncryption": false
       }
     },
-    "plugins": ["expo-notifications"],
     "extra": {
       "eas": {
         "projectId": "0d5c6da0-80a4-4cc2-9ece-dd832ea29023"
       }
     },
     "owner": "str1ml1ch",
-    "runtimeVersion": {
-      "policy": "appVersion"
-    },
+    "runtimeVersion": "1.0.0",
     "updates": {
       "url": "https://u.expo.dev/0d5c6da0-80a4-4cc2-9ece-dd832ea29023"
     }

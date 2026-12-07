@@ -3,9 +3,7 @@
   "Values": {
     "AzureWebJobsStorage": "UseDevelopmentStorage=true",
     "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
-    "SCHEDULE_SOURCE_URL": "https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/kyiv-region.json",
-    "EXPO_ACCESS_TOKEN": "",
-    "FIREBASE_PROJECT_ID": "",
-    "FIREBASE_SERVICE_ACCOUNT_JSON": ""
+    "SCHEDULE_SOURCE_URL": "https://raw.githubusercontent.com/uapowerguardkit/outage-data-ua/main/data/kyiv-region.json",
+    "ConnectionStrings__ScheduleDatabase": "Server=tcp:light-check.database.windows.net,1433;Initial Catalog=free-sql-db-3350981;Encrypt=True;TrustServerCertificate=False;Connection Timeout=30;Authentication=\"Active Directory Default\";"
   }
 }

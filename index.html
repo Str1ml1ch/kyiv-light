@@ -39,14 +39,11 @@
     <span><i style="background:#dc2626"></i>немає світла</span>
     <span><i style="background:#d97706"></i>можливе відключення</span>
   </div>
-  <p class="meta">Джерело: відкриті дані з сайту ДТЕК Київські регіональні електромережі (dtek-krem.com.ua). Сайт ДТЕК напряму з браузера недоступний (захист від ботів/CORS), тому використовується дзеркало Baskerville42/outage-data-ua.</p>
+  <p class="meta">Дані надає Kyiv Light schedule API.</p>
 </main>
 <script>
 const GROUP = "GPV6.1";
-const URLS = [
-  "https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/kyiv-region.json",
-  "https://cdn.jsdelivr.net/gh/Baskerville42/outage-data-ua@main/data/kyiv-region.json"
-];
+const SCHEDULE_API = "https://light-schedule-bzexa5bzb0ceath6.polandcentral-01.azurewebsites.net/api/schedule";
 const TZ = "Europe/Kyiv";
 const pad = n => String(n).padStart(2, "0");
 
@@ -93,14 +90,9 @@ function dateOfTs(ts) {
 }
 
 async function load() {
-  let lastErr;
-  for (const u of URLS) {
-    try {
-      const r = await fetch(u + "?t=" + Date.now(), { cache: "no-store" });
-      if (r.ok) return await r.json();
-    } catch (e) { lastErr = e; }
-  }
-  throw lastErr || new Error("Не вдалося отримати дані");
+  const response = await fetch(SCHEDULE_API + "?t=" + Date.now(), { cache: "no-store" });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
 }
 
 function renderDay(title, day) {

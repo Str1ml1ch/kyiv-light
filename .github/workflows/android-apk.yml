@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.50.1
@@ -54,7 +54,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp build/app/outputs/flutter-apk/app-release.apk kyiv-light.apk
-          gh release delete apk-latest --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
-          gh release create apk-latest kyiv-light.apk --repo "$GITHUB_REPOSITORY" \
-            --title "Android APK (build ${{ github.run_number }})" \
-            --notes "Latest Android build of the Flutter app. Download kyiv-light.apk and install it."
+          gh release upload apk-latest kyiv-light.apk --repo "$GITHUB_REPOSITORY" --clobber

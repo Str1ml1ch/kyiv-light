@@ -4,7 +4,6 @@ import 'dart:io' show HttpException;
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:material_ui/material_ui.dart' hide Interval;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -13,29 +12,20 @@ import 'package:url_launcher/url_launcher.dart';
 import 'firebase_config.dart';
 import 'account_dialog.dart';
 import 'account_service.dart';
-import 'notification_service.dart';
 import 'schedule.dart';
 import 'widgets.dart';
 
-const dataUrl =
-    'https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/kyiv-region.json';
+const scheduleApiUrl =
+    'https://light-schedule-bzexa5bzb0ceath6.polandcentral-01.azurewebsites.net/api/schedule';
 final dtekUrl = Uri.parse('https://www.dtek-krem.com.ua/ua/shutdowns');
 const groupKey = 'kyiv-region-group';
 const favoritesKey = 'kyiv-region-favorites';
 const refreshEvery = Duration(seconds: 10);
 const requestTimeout = Duration(seconds: 9);
 
-@pragma('vm:entry-point')
-Future<void> _firebaseBackgroundHandler(RemoteMessage message) async {
-  if (Firebase.apps.isEmpty) {
-    await Firebase.initializeApp(options: FirebaseConfig.android);
-  }
-}
-
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: FirebaseConfig.android);
-  FirebaseMessaging.onBackgroundMessage(_firebaseBackgroundHandler);
   runApp(const LightApp());
 }
 
@@ -84,11 +74,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _inFlight = false;
   bool _groupChanged = false;
   bool _favoritesChanged = false;
-  NotificationService? _notifications;
-  String? _pushToken;
-  String? _notificationStatus;
-  StreamSubscription<String>? _tokenSubscription;
-  StreamSubscription<RemoteMessage>? _foregroundNotificationSubscription;
+  String? _accountStatus;
   AccountService? _account;
   StreamSubscription<User?>? _authSubscription;
   User? _user;
@@ -111,19 +97,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (Firebase.apps.isNotEmpty) {
       _account = AccountService();
       _authSubscription = _account!.authChanges.listen(_onAuthChanged);
-      _notifications = NotificationService(FirebaseMessaging.instance);
-      _tokenSubscription = _notifications!.onRegistered.listen(_onPushToken);
-      _foregroundNotificationSubscription = FirebaseMessaging.onMessage.listen((
-        message,
-      ) {
-        final title = message.notification?.title ?? 'Сповіщення про графік';
-        final body = message.notification?.body;
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(body == null ? title : '$title\n$body')),
-          );
-        }
-      });
     }
     _loadPrefs();
     _start();
@@ -132,10 +105,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _tokenSubscription?.cancel();
-    _foregroundNotificationSubscription?.cancel();
     _authSubscription?.cancel();
-    _notifications?.dispose();
     _stop();
     _client.close();
     super.dispose();
@@ -181,7 +151,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (!_favoritesChanged && saved != null) {
           _favorites = groups.where(saved.contains).toList();
         }
-        _pushToken = prefs.getString(fcmTokenKey);
       });
     } catch (_) {
       if (mounted) {
@@ -190,7 +159,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } finally {
       if (mounted) setState(() => _storageReady = true);
     }
-    if (_pushToken != null) await _syncNotificationGroups();
     final user = _account?.currentUser;
     if (user != null) await _loadCloudFavorites(user);
   }
@@ -214,11 +182,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _favoritesChanged = true;
       if (mounted) setState(() => _favorites = favorites);
       await _save((prefs) => prefs.setStringList(favoritesKey, favorites));
-      await _syncNotificationGroups();
     } catch (_) {
       if (mounted) {
         setState(
-          () => _notificationStatus =
+          () => _accountStatus =
               'Не вдалося завантажити обрані групи з хмари.',
         );
       }
@@ -239,7 +206,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await _account?.signOut();
     } catch (_) {
       if (mounted) {
-        setState(() => _notificationStatus = 'Не вдалося вийти з акаунта.');
+        setState(() => _accountStatus = 'Не вдалося вийти з акаунта.');
       }
     }
   }
@@ -273,77 +240,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         .toList();
     setState(() => _favorites = next);
     _save((prefs) => prefs.setStringList(favoritesKey, next));
-    _syncNotificationGroups();
     final user = _user;
     if (user != null) {
       _account?.saveFavorites(user.uid, next).catchError((_) {
         if (mounted) {
           setState(
-            () => _notificationStatus =
+            () => _accountStatus =
                 'Не вдалося зберегти обрані групи у хмарі.',
           );
         }
       });
-    }
-  }
-
-  Future<void> _enableNotifications() async {
-    final service = _notifications;
-    if (service == null) {
-      setState(
-        () => _notificationStatus = 'Firebase для Android ще не налаштовано.',
-      );
-      return;
-    }
-    try {
-      final token = await service.requestPermissionAndToken();
-      if (token == null) {
-        setState(
-          () => _notificationStatus =
-              'Дозвольте сповіщення у налаштуваннях телефона.',
-        );
-        return;
-      }
-      await _onPushToken(token);
-    } catch (_) {
-      if (mounted) {
-        setState(
-          () => _notificationStatus =
-              'Не вдалося увімкнути сповіщення. Перевірте з’єднання.',
-        );
-      }
-    }
-  }
-
-  Future<void> _onPushToken(String token) async {
-    _pushToken = token;
-    final prefs = _prefs ?? await SharedPreferences.getInstance();
-    _prefs = prefs;
-    await prefs.setString(fcmTokenKey, token);
-    if (mounted) setState(() {});
-    await _syncNotificationGroups();
-  }
-
-  Future<void> _syncNotificationGroups() async {
-    final service = _notifications;
-    final token = _pushToken;
-    if (service == null || token == null || !_storageReady) return;
-    try {
-      await service.sync(token, List<String>.of(_favorites));
-      if (mounted) {
-        setState(
-          () => _notificationStatus = _favorites.isEmpty
-              ? 'Сповіщення вимкнено: додайте групи до обраних.'
-              : 'Сповіщення увімкнено лише для обраних груп: ${_favorites.join(', ')}.',
-        );
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(
-          () => _notificationStatus =
-              'Не вдалося оновити обрані групи сповіщень.',
-        );
-      }
     }
   }
 
@@ -357,7 +263,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _inFlight = true;
     try {
       final uri = Uri.parse(
-        '$dataUrl?t=${DateTime.now().millisecondsSinceEpoch}',
+        '$scheduleApiUrl?t=${DateTime.now().millisecondsSinceEpoch}',
       );
       final response = await _client
           .get(uri, headers: const {'Cache-Control': 'no-cache'})
@@ -546,19 +452,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ],
           ),
         ),
-      Padding(
-        padding: const EdgeInsets.only(top: 14),
-        child: OutlinedButton.icon(
-          onPressed: _enableNotifications,
-          icon: const Icon(Icons.notifications_active_outlined),
-          label: const Text('Увімкнути сповіщення'),
-        ),
-      ),
-      if (_notificationStatus != null)
+      if (_accountStatus != null)
         Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Text(
-            _notificationStatus!,
+            _accountStatus!,
             style: const TextStyle(color: Palette.muted, fontSize: 12),
           ),
         ),
