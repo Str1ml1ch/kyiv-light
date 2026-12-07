@@ -2,7 +2,9 @@ import 'dart:io' show Platform;
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'schedule.dart';
 
@@ -10,6 +12,7 @@ class ScheduleNotifications {
   ScheduleNotifications._();
 
   static const _native = MethodChannel('com.kyivregion.kyiv_light/notifications');
+  static const _permissionPromptedKey = 'notification_permission_prompted';
   static bool _ready = false;
 
   static Future<void> initialize() async {
@@ -24,10 +27,31 @@ class ScheduleNotifications {
         }
       });
       _ready = true;
-    } on FirebaseException {
-      // google-services.json is supplied locally for the Firebase project.
-    } on PlatformException {
-      // Keep the schedule app usable while Firebase is not configured.
+    } on FirebaseException catch (error) {
+      debugPrint('Firebase initialization failed: $error');
+    } on PlatformException catch (error) {
+      debugPrint('Firebase initialization failed: $error');
+    }
+  }
+
+  static Future<void> requestPermissionOnFirstLaunch() async {
+    if (!_ready) return;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      if (preferences.getBool(_permissionPromptedKey) ?? false) return;
+
+      await FirebaseMessaging.instance.requestPermission(
+        alert: true,
+        sound: true,
+        badge: false,
+      );
+      if (!await preferences.setBool(_permissionPromptedKey, true)) {
+        debugPrint('Could not save notification permission prompt state.');
+      }
+    } on FirebaseException catch (error) {
+      debugPrint('Could not request notification permission: $error');
+    } on PlatformException catch (error) {
+      debugPrint('Could not request notification permission: $error');
     }
   }
 
@@ -41,16 +65,19 @@ class ScheduleNotifications {
         }
         return;
       }
-      final settings = await messaging.requestPermission(alert: true, sound: true, badge: false);
-      if (settings.authorizationStatus == AuthorizationStatus.denied) return;
+      final settings = await messaging.getNotificationSettings();
+      if (settings.authorizationStatus != AuthorizationStatus.authorized &&
+          settings.authorizationStatus != AuthorizationStatus.provisional) {
+        return;
+      }
       for (final value in groups) {
         if (value != group) await messaging.unsubscribeFromTopic(_topic(value));
       }
       await messaging.subscribeToTopic(_topic(group));
-    } on FirebaseException {
-      // Firebase configuration or device messaging may not be available yet.
-    } on PlatformException {
-      // The app remains usable when the notification permission is unavailable.
+    } on FirebaseException catch (error) {
+      debugPrint('Could not sync notification topic: $error');
+    } on PlatformException catch (error) {
+      debugPrint('Could not sync notification topic: $error');
     }
   }
 

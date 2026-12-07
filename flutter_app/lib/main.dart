@@ -197,6 +197,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (mounted) setState(() => _storageReady = true);
     }
     if (_favorites.isNotEmpty) await _refreshChanges();
+    await ScheduleNotifications.requestPermissionOnFirstLaunch();
     unawaited(ScheduleNotifications.syncFavorite(_favorites.isEmpty ? null : _favorites.first));
   }
 
