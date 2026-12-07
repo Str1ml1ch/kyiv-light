@@ -5,7 +5,7 @@ using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Logging;
 
-public sealed class Functions(ScheduleService schedules, ILogger<Functions> logger)
+public sealed class Functions(ScheduleService schedules, NotificationService notifications, ILogger<Functions> logger)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -70,11 +70,35 @@ public sealed class Functions(ScheduleService schedules, ILogger<Functions> logg
     {
         try
         {
+            var refreshStartedAt = DateTimeOffset.UtcNow;
             await schedules.RefreshAsync(cancellationToken);
+            var payload = await schedules.GetLatestAsync(cancellationToken);
+            if (payload is not null)
+            {
+                await notifications.NotifyScheduleChangesAsync(refreshStartedAt, cancellationToken);
+            }
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Could not refresh the light schedule from its source API.");
+            throw;
+        }
+    }
+
+    [Function("SendScheduleTransitionReminders")]
+    public async Task SendScheduleTransitionReminders(
+        [TimerTrigger("0 * * * * *", UseMonitor = true)] TimerInfo timer,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var payload = await schedules.GetLatestAsync(cancellationToken);
+            if (payload is not null)
+                await notifications.NotifyUpcomingTransitionsAsync(payload, DateTimeOffset.UtcNow, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not send light transition reminders.");
             throw;
         }
     }

@@ -3,6 +3,7 @@ node_modules/
 dist/
 /android/
 /ios/
+/flutter_app/android/app/google-services.json
 /server/bin/
 /server/obj/
 /server/local.settings.json

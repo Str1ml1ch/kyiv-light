@@ -4,6 +4,7 @@ public sealed class ScheduleDbContext(DbContextOptions<ScheduleDbContext> option
 {
     public DbSet<ScheduleSnapshot> ScheduleSnapshots => Set<ScheduleSnapshot>();
     public DbSet<ScheduleChange> ScheduleChanges => Set<ScheduleChange>();
+    public DbSet<NotificationDelivery> NotificationDeliveries => Set<NotificationDelivery>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -26,6 +27,14 @@ public sealed class ScheduleDbContext(DbContextOptions<ScheduleDbContext> option
             entity.Property(change => change.DetectedAt).HasColumnType("datetimeoffset");
             entity.HasIndex(change => new { change.GroupName, change.DetectedAt });
         });
+
+        modelBuilder.Entity<NotificationDelivery>(entity =>
+        {
+            entity.ToTable("NotificationDeliveries");
+            entity.HasKey(delivery => delivery.EventKey);
+            entity.Property(delivery => delivery.EventKey).HasMaxLength(200);
+            entity.Property(delivery => delivery.SentAt).HasColumnType("datetimeoffset");
+        });
     }
 }
 
@@ -44,4 +53,10 @@ public sealed class ScheduleChange
     public string? BeforeSchedule { get; set; }
     public string? AfterSchedule { get; set; }
     public DateTimeOffset DetectedAt { get; set; }
+}
+
+public sealed class NotificationDelivery
+{
+    public required string EventKey { get; set; }
+    public DateTimeOffset SentAt { get; set; }
 }

@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'notifications.dart';
 import 'schedule.dart';
 import 'widgets.dart';
 
@@ -23,6 +24,7 @@ const scheduleChangesApiUrl =
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await ScheduleNotifications.initialize();
   runApp(const LightApp());
 }
 
@@ -183,6 +185,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (mounted) setState(() => _storageReady = true);
     }
     if (_favorites.isNotEmpty) await _refreshChanges();
+    unawaited(ScheduleNotifications.syncFavorite(_favorites.isEmpty ? null : _favorites.first));
   }
 
   Future<void> _save(
@@ -209,6 +212,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final next = _favorites.contains(value) ? <String>[] : <String>[value];
     setState(() => _favorites = next);
     _save((prefs) => prefs.setStringList(favoritesKey, next));
+    unawaited(ScheduleNotifications.syncFavorite(next.isEmpty ? null : next.first));
     unawaited(_refreshChanges());
   }
 
