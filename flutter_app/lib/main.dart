@@ -198,11 +198,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _refreshChanges() async {
     if (_favorites.isEmpty) {
-      if (mounted) setState(() {
-        _changes = [];
-        _changesLoading = false;
-        _changesError = null;
-      });
+      if (mounted) {
+        setState(() {
+          _changes = [];
+          _changesLoading = false;
+          _changesError = null;
+        });
+      }
       if (_changesInFlight) _changesRefreshQueued = true;
       return;
     }
@@ -231,18 +233,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           .whereType<Map>()
           .map((row) => ScheduleChange.fromJson(Map<String, dynamic>.from(row)))
           .toList();
-      if (mounted) setState(() {
-        _changes = parsed;
-        _changesLoading = false;
-        _changesError = null;
-      });
+      if (mounted) {
+        setState(() {
+          _changes = parsed;
+          _changesLoading = false;
+          _changesError = null;
+        });
+      }
     } catch (error) {
-      if (mounted) setState(() {
-        _changesLoading = false;
-        _changesError = error is HttpException
-            ? 'Не вдалося завантажити зміни: ${error.message}.'
-            : 'Не вдалося завантажити історію змін.';
-      });
+      if (mounted) {
+        setState(() {
+          _changesLoading = false;
+          _changesError = error is HttpException
+              ? 'Не вдалося завантажити зміни: ${error.message}.'
+              : 'Не вдалося завантажити історію змін.';
+        });
+      }
     } finally {
       _changesInFlight = false;
       if (_changesRefreshQueued) {
