@@ -54,7 +54,7 @@ function formatDate(date) {
 function parseFavorites(value) {
   try {
     const list = JSON.parse(value);
-    return Array.isArray(list) ? GROUPS.filter(group => list.includes(group)) : [];
+    return Array.isArray(list) ? GROUPS.filter(group => list.includes(group)).slice(0, 1) : [];
   } catch {
     return [];
   }
@@ -312,7 +312,7 @@ export default function App() {
 
   function toggleFavorite(value) {
     favoritesChanged.current = true;
-    const next = GROUPS.filter(item => item === value ? !favorites.includes(value) : favorites.includes(item));
+    const next = favorites.includes(value) ? [] : [value];
     setFavorites(next);
     save(FAVORITES_KEY, JSON.stringify(next));
   }
@@ -459,6 +459,8 @@ export default function App() {
           tomorrow={showTomorrow ? tomorrow : null}
           onOpen={() => openGroup(value)} onToggle={() => toggleFavorite(value)} />
       ))}
+      {favorites.length > 0 && <Text style={styles.sectionTitle}>Зміни для групи {favorites[0]}</Text>}
+      {favorites.length > 0 && (changesLoading && changes.length === 0 ? <ActivityIndicator color="#facc15" /> : changesError ? <Text style={styles.warning}>{changesError}</Text> : changes.length ? changes.map(change => <ChangeCard key={change.id} change={change} now={current} />) : <Text style={styles.muted}>Поки що змін графіка немає.</Text>)}
     </>
   );
 
@@ -553,11 +555,12 @@ export default function App() {
         <Text style={styles.eyebrow}>ДТЕК · КИЇВСЬКА ОБЛАСТЬ</Text>
         <Text style={styles.title}>Графік світла</Text>
         <Text style={styles.muted}>Час у Києві · оновлення кожні 10 секунд</Text>
+        <View style={styles.topTabs}>{[['favorites', '★', 'Моя група'], ['all', '⚡', 'Усі групи'], ['changes', '↻', 'Зміни']].map(([key, icon, label]) => <Pressable key={key} onPress={() => setTab(key)} style={[styles.tab, tab === key && styles.tabActive]} accessibilityRole="tab" accessibilityState={{ selected: tab === key }}><Text style={[styles.tabIcon, tab === key && styles.tabTextActive]}>{icon}</Text><Text style={[styles.tabText, tab === key && styles.tabTextActive]}>{label}</Text></Pressable>)}</View>
         {notices}
         {tab === 'favorites' ? favoritesTab : tab === 'all' ? allTab : changesTab}
         {schedule && <>
           <Text style={styles.meta}>Графік ДТЕК: {schedule.updated || 'час не вказано'} (Київ)</Text>
-          <Text style={styles.meta}>Дзеркало оновлено: {schedule.mirrorUpdated || 'час не вказано'}</Text>
+          <Text style={styles.meta}>Останнє оновлення сервера: {schedule.mirrorUpdated || 'час не вказано'} (Київ)</Text>
           <Text style={styles.meta}>Остання успішна перевірка: {checkedAt ? checkedAt.toLocaleTimeString() : '—'}</Text>
         </>}
         <Pressable style={styles.refresh} onPress={() => setRefreshKey(key => key + 1)} accessibilityRole="button">
@@ -566,15 +569,6 @@ export default function App() {
         <Text style={styles.footer}>Дані з публічного стороннього дзеркала outage-data-ua, яке збирає графіки ДТЕК. Перевірка кожні 10 секунд не гарантує, що дзеркало оновлюється так само часто.</Text>
         <Text style={styles.link} onPress={() => Linking.openURL(DTEK_URL).catch(() => setError('Не вдалося відкрити сайт ДТЕК.'))}>Відкрити офіційний сайт ДТЕК ↗</Text>
       </ScrollView>
-      <View style={styles.tabBar}>
-        {[['favorites', '★', `Обрані${favorites.length ? ` · ${favorites.length}` : ''}`], ['all', '⚡', 'Усі групи'], ['changes', '↻', 'Монітор змін']].map(([key, icon, label]) => (
-          <Pressable key={key} onPress={() => setTab(key)} style={[styles.tab, tab === key && styles.tabActive]}
-            accessibilityRole="tab" accessibilityState={{ selected: tab === key }}>
-            <Text style={[styles.tabIcon, tab === key && styles.tabTextActive]}>{icon}</Text>
-            <Text style={[styles.tabText, tab === key && styles.tabTextActive]}>{label}</Text>
-          </Pressable>
-        ))}
-      </View>
     </SafeAreaView>
   );
 }
@@ -656,7 +650,7 @@ const styles = StyleSheet.create({
   refreshText: { color: '#f8fafc', fontWeight: '700' },
   footer: { color: '#64748b', fontSize: 12, lineHeight: 19, marginTop: 20 },
   link: { color: '#93c5fd', marginTop: 12 },
-  tabBar: { flexDirection: 'row', gap: 8, padding: 10, backgroundColor: '#0d1426', borderTopWidth: 1, borderTopColor: '#1e2a44' },
+  topTabs: { flexDirection: 'row', gap: 6, padding: 6, marginTop: 18, backgroundColor: '#0d1426', borderRadius: 18, borderWidth: 1, borderColor: '#1e2a44' },
   tab: { flex: 1, flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3, paddingVertical: 10, borderRadius: 14 },
   tabActive: { backgroundColor: '#2a2410' },
   tabIcon: { color: '#64748b', fontSize: 16 },

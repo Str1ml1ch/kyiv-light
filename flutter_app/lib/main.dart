@@ -146,7 +146,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
         final saved = prefs.getStringList(favoritesKey);
         if (!_favoritesChanged && saved != null) {
-          _favorites = groups.where(saved.contains).toList();
+          _favorites = groups.where(saved.contains).take(1).toList();
         }
       });
     } catch (_) {
@@ -180,12 +180,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _toggleFavorite(String value) {
     _favoritesChanged = true;
-    final next = groups
-        .where(
-          (g) =>
-              g == value ? !_favorites.contains(value) : _favorites.contains(g),
-        )
-        .toList();
+    final next = _favorites.contains(value) ? <String>[] : <String>[value];
     setState(() => _favorites = next);
     _save((prefs) => prefs.setStringList(favoritesKey, next));
     unawaited(_refreshChanges());
@@ -354,6 +349,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         'Час у Києві · актуальний графік із сервера',
         style: TextStyle(color: Palette.muted),
       ),
+      _topTabs(),
       ..._notices(schedule),
       if (_tab == 2)
         ..._changesTab(now)
@@ -399,31 +395,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         ),
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: (value) => setState(() => _tab = value),
-        destinations: [
-          NavigationDestination(
-            icon: const Icon(Icons.star_border_rounded),
-            selectedIcon: const Icon(Icons.star_rounded, color: Palette.accent),
-            label: _favorites.isEmpty
-                ? 'Обрані'
-                : 'Обрані · ${_favorites.length}',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.bolt_outlined),
-            selectedIcon: Icon(Icons.bolt, color: Palette.accent),
-            label: 'Усі групи',
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.timeline_rounded),
-            selectedIcon: const Icon(Icons.timeline_rounded, color: Palette.accent),
-            label: 'Монітор змін',
-          ),
-        ],
-      ),
     );
   }
+
+  Widget _topTabs() => Container(
+    margin: const EdgeInsets.only(top: 16),
+    padding: const EdgeInsets.all(5),
+    decoration: BoxDecoration(
+      color: const Color(0xFF0D1426),
+      borderRadius: BorderRadius.circular(18),
+      border: Border.all(color: Palette.border),
+    ),
+    child: Row(children: [
+      for (final entry in const [(0, '★', 'Моя група'), (1, '⚡', 'Усі групи'), (2, '↻', 'Зміни')])
+        Expanded(child: Material(
+          color: _tab == entry.$1 ? const Color(0xFF2A2410) : Colors.transparent,
+          borderRadius: BorderRadius.circular(14),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => setState(() => _tab = entry.$1),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 4),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Text(entry.$2, style: TextStyle(color: _tab == entry.$1 ? Palette.accent : Palette.muted)),
+                const SizedBox(height: 3),
+                Text(entry.$3, style: TextStyle(color: _tab == entry.$1 ? Palette.accent : Palette.muted, fontSize: 11, fontWeight: FontWeight.w700)),
+              ]),
+            ),
+          ),
+        )),
+    ]),
+  );
 
   List<Widget> _notices(Schedule? schedule) {
     Widget warning(String text) => Padding(
@@ -547,8 +549,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           hasTomorrow: hasTomorrow,
           onChanged: (value) => setState(() => _tomorrow = value),
         ),
-      for (final value in _favorites)
+      for (final value in _favorites) ...[
         _favoriteCard(schedule, value, now, tomorrow),
+        _sectionTitle('Зміни для групи $value'),
+        if (_changesLoading && _changes.isEmpty)
+          const Center(child: CircularProgressIndicator(color: Palette.accent))
+        else if (_changesError != null)
+          Text(_changesError!, style: const TextStyle(color: Color(0xFFFDA4AF)))
+        else if (_changes.isEmpty)
+          const Text('Поки що змін графіка немає.', style: TextStyle(color: Palette.muted))
+        else
+          for (final change in _changes) _changeCard(change, now),
+      ],
     ];
   }
 
@@ -1040,7 +1052,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         : '${two(checked.hour)}:${two(checked.minute)}:${two(checked.second)}';
     final lines = [
       'Графік ДТЕК: ${schedule.updated ?? 'час не вказано'} (Київ)',
-      'Дзеркало оновлено: ${schedule.mirrorUpdated ?? 'час не вказано'}',
+      'Останнє оновлення сервера: ${schedule.mirrorUpdated ?? 'час не вказано'} (Київ)',
       'Остання успішна перевірка: $checkedText',
     ];
     return [
