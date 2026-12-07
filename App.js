@@ -11,9 +11,25 @@ const CHANGES_API_URL = process.env.EXPO_PUBLIC_SCHEDULE_CHANGES_API_URL || 'htt
 const DTEK_URL = 'https://www.dtek-krem.com.ua/ua/shutdowns';
 const STORAGE_KEY = 'kyiv-region-group';
 const FAVORITES_KEY = 'kyiv-region-favorites';
-const REFRESH_MS = 10000;
+const FUNCTION_INTERVAL_MS = 10 * 60 * 1000;
+const FUNCTION_PROCESSING_DELAY_MS = 15 * 1000;
 const REQUEST_TIMEOUT_MS = 9000;
-const CHANGES_REFRESH_MS = 60000;
+
+function msUntilNextFunctionRefresh() {
+  const now = Date.now();
+  const nextBoundary = (Math.floor(now / FUNCTION_INTERVAL_MS) + 1) * FUNCTION_INTERVAL_MS;
+  return nextBoundary + FUNCTION_PROCESSING_DELAY_MS - now;
+}
+
+function nextFunctionRefreshAt() {
+  return new Date(Date.now() + msUntilNextFunctionRefresh());
+}
+
+function formatKyivTime(date) {
+  return date.toLocaleTimeString('uk-UA', {
+    timeZone: 'Europe/Kyiv', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+}
 
 const LABELS = {
   on: 'За графіком світло є',
@@ -333,6 +349,7 @@ export default function App() {
     let stopped = false;
     let controller = null;
     let timeout = null;
+    let pollTimer = null;
     let inFlight = false;
 
     async function refresh() {
@@ -362,11 +379,17 @@ export default function App() {
         inFlight = false;
       }
     }
-    refresh();
-    const timer = setInterval(refresh, REFRESH_MS);
+    function scheduleNextRefresh() {
+      if (stopped) return;
+      pollTimer = setTimeout(async () => {
+        await refresh();
+        if (!stopped) scheduleNextRefresh();
+      }, msUntilNextFunctionRefresh());
+    }
+    refresh().finally(scheduleNextRefresh);
     return () => {
       stopped = true;
-      clearInterval(timer);
+      clearTimeout(pollTimer);
       clearTimeout(timeout);
       if (controller) controller.abort();
     };
@@ -377,6 +400,7 @@ export default function App() {
     let stopped = false;
     let controller = null;
     let timeout = null;
+    let pollTimer = null;
     async function refreshChanges() {
       if (favorites.length === 0) {
         setChanges([]);
@@ -408,11 +432,17 @@ export default function App() {
         if (!stopped) setChangesLoading(false);
       }
     }
-    refreshChanges();
-    const timer = setInterval(refreshChanges, CHANGES_REFRESH_MS);
+    function scheduleNextRefresh() {
+      if (stopped) return;
+      pollTimer = setTimeout(async () => {
+        await refreshChanges();
+        if (!stopped) scheduleNextRefresh();
+      }, msUntilNextFunctionRefresh());
+    }
+    refreshChanges().finally(scheduleNextRefresh);
     return () => {
       stopped = true;
-      clearInterval(timer);
+      clearTimeout(pollTimer);
       clearTimeout(timeout);
       if (controller) controller.abort();
     };
@@ -554,19 +584,20 @@ export default function App() {
       <ScrollView contentContainerStyle={styles.container}>
         <Text style={styles.eyebrow}>ДТЕК · КИЇВСЬКА ОБЛАСТЬ</Text>
         <Text style={styles.title}>Графік світла</Text>
-        <Text style={styles.muted}>Час у Києві · оновлення кожні 10 секунд</Text>
+        <Text style={styles.muted}>Час у Києві · перевірка після кожного оновлення сервера</Text>
         <View style={styles.topTabs}>{[['favorites', '★', 'Моя група'], ['all', '⚡', 'Усі групи'], ['changes', '↻', 'Зміни']].map(([key, icon, label]) => <Pressable key={key} onPress={() => setTab(key)} style={[styles.tab, tab === key && styles.tabActive]} accessibilityRole="tab" accessibilityState={{ selected: tab === key }}><Text style={[styles.tabIcon, tab === key && styles.tabTextActive]}>{icon}</Text><Text style={[styles.tabText, tab === key && styles.tabTextActive]}>{label}</Text></Pressable>)}</View>
         {notices}
         {tab === 'favorites' ? favoritesTab : tab === 'all' ? allTab : changesTab}
         {schedule && <>
           <Text style={styles.meta}>Графік ДТЕК: {schedule.updated || 'час не вказано'} (Київ)</Text>
           <Text style={styles.meta}>Останнє оновлення сервера: {schedule.mirrorUpdated || 'час не вказано'} (Київ)</Text>
-          <Text style={styles.meta}>Остання успішна перевірка: {checkedAt ? checkedAt.toLocaleTimeString() : '—'}</Text>
+          <Text style={styles.meta}>Останнє оновлення в застосунку: {checkedAt ? formatKyivTime(checkedAt) : '—'} (Київ)</Text>
+          <Text style={styles.meta}>Наступна очікувана перевірка: {formatKyivTime(nextFunctionRefreshAt())} (Київ)</Text>
         </>}
         <Pressable style={styles.refresh} onPress={() => setRefreshKey(key => key + 1)} accessibilityRole="button">
           <Text style={styles.refreshText}>Оновити зараз</Text>
         </Pressable>
-        <Text style={styles.footer}>Дані з публічного стороннього дзеркала outage-data-ua, яке збирає графіки ДТЕК. Перевірка кожні 10 секунд не гарантує, що дзеркало оновлюється так само часто.</Text>
+        <Text style={styles.footer}>Дані з публічного стороннього дзеркала outage-data-ua, яке збирає графіки ДТЕК. Сервер перевіряє джерело кожні 10 хвилин.</Text>
         <Text style={styles.link} onPress={() => Linking.openURL(DTEK_URL).catch(() => setError('Не вдалося відкрити сайт ДТЕК.'))}>Відкрити офіційний сайт ДТЕК ↗</Text>
       </ScrollView>
     </SafeAreaView>

@@ -15,8 +15,8 @@ const scheduleApiUrl =
 final dtekUrl = Uri.parse('https://www.dtek-krem.com.ua/ua/shutdowns');
 const groupKey = 'kyiv-region-group';
 const favoritesKey = 'kyiv-region-favorites';
-const refreshEvery = Duration(seconds: 10);
-const refreshChangesEvery = Duration(minutes: 1);
+const functionInterval = Duration(minutes: 10);
+const functionProcessingDelay = Duration(seconds: 15);
 const requestTimeout = Duration(seconds: 9);
 const scheduleChangesApiUrl =
     'https://light-schedule-bzexa5bzb0ceath6.polandcentral-01.azurewebsites.net/api/changes';
@@ -72,6 +72,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _inFlight = false;
   bool _changesInFlight = false;
   bool _changesRefreshQueued = false;
+  bool _polling = false;
   bool _groupChanged = false;
   bool _favoritesChanged = false;
 
@@ -117,16 +118,41 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _start() {
     _stop();
+    _polling = true;
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _now = DateTime.now());
     });
-    _poller = Timer.periodic(refreshEvery, (_) => _refresh());
-    _changesPoller = Timer.periodic(refreshChangesEvery, (_) => _refreshChanges());
-    _refresh();
-    _refreshChanges();
+    unawaited(_refreshAndSchedule());
+    unawaited(_refreshChangesAndSchedule());
+  }
+
+  Duration _untilNextFunctionRefresh() {
+    final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+    final interval = functionInterval.inMilliseconds;
+    final nextBoundary = ((now ~/ interval) + 1) * interval;
+    return Duration(
+      milliseconds: nextBoundary + functionProcessingDelay.inMilliseconds - now,
+    );
+  }
+
+  Future<void> _refreshAndSchedule() async {
+    await _refresh();
+    if (!mounted || !_polling) return;
+    _poller = Timer(_untilNextFunctionRefresh(), () {
+      unawaited(_refreshAndSchedule());
+    });
+  }
+
+  Future<void> _refreshChangesAndSchedule() async {
+    await _refreshChanges();
+    if (!mounted || !_polling) return;
+    _changesPoller = Timer(_untilNextFunctionRefresh(), () {
+      unawaited(_refreshChangesAndSchedule());
+    });
   }
 
   void _stop() {
+    _polling = false;
     _ticker?.cancel();
     _poller?.cancel();
     _changesPoller?.cancel();
@@ -371,7 +397,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       const SizedBox(height: 18),
       const Text(
         'Дані з публічного стороннього дзеркала outage-data-ua, яке збирає графіки ДТЕК. '
-        'Перевірка кожні 10 секунд не гарантує, що дзеркало оновлюється так само часто.',
+        'Сервер перевіряє джерело графіка кожні 10 хвилин.',
         style: TextStyle(color: Palette.faint, fontSize: 12, height: 1.5),
       ),
       TextButton(
@@ -1047,13 +1073,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   List<Widget> _meta(Schedule schedule) {
     String two(int v) => v.toString().padLeft(2, '0');
     final checked = _checkedAt;
+    final expectedUtcMs =
+        ((_now.toUtc().millisecondsSinceEpoch ~/ functionInterval.inMilliseconds) + 1) *
+                functionInterval.inMilliseconds +
+            functionProcessingDelay.inMilliseconds;
+    final expected = kyivParts(
+      DateTime.fromMillisecondsSinceEpoch(expectedUtcMs, isUtc: true),
+    );
     final checkedText = checked == null
         ? '—'
-        : '${two(checked.hour)}:${two(checked.minute)}:${two(checked.second)}';
+        : (() {
+            final local = kyivParts(checked);
+            return '${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
+          })();
     final lines = [
       'Графік ДТЕК: ${schedule.updated ?? 'час не вказано'} (Київ)',
       'Останнє оновлення сервера: ${schedule.mirrorUpdated ?? 'час не вказано'} (Київ)',
-      'Остання успішна перевірка: $checkedText',
+      'Останнє оновлення в застосунку: $checkedText (Київ)',
+      'Наступна очікувана перевірка: ${two(expected.hour)}:${two(expected.minute)}:${two(expected.second)} (Київ)',
     ];
     return [
       const SizedBox(height: 8),
