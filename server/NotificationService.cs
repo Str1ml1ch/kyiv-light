@@ -87,8 +87,6 @@ public sealed class NotificationService(
 
     public async Task NotifyUpcomingTransitionsAsync(string payload, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        await SendGroupAsync(Guid.NewGuid().ToString(), "6.1", "Нагадування про графік", $"Через 30 хвилин світло TEST (група TEST).", cancellationToken);
-
         using var document = JsonDocument.Parse(payload);
         var root = document.RootElement;
         if (!root.TryGetProperty("fact", out var fact) || !fact.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object) return;

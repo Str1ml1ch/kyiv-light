@@ -93,8 +93,13 @@ public sealed class Functions(ScheduleService schedules, NotificationService not
         try
         {
             var payload = await schedules.GetLatestAsync(cancellationToken);
-            if (payload is not null)
-                await notifications.NotifyUpcomingTransitionsAsync(payload, DateTimeOffset.UtcNow, cancellationToken);
+            if (payload is null)
+            {
+                logger.LogWarning("Skipping transition notifications because no schedule snapshot is available.");
+                return;
+            }
+
+            await notifications.NotifyUpcomingTransitionsAsync(payload, DateTimeOffset.UtcNow, cancellationToken);
         }
         catch (Exception ex)
         {
