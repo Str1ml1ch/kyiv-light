@@ -113,30 +113,8 @@ function nextChange(days, group, date, slot) {
   return { state: merged[index].state, end: merged[index].end, next: merged[index + 1]?.state || null };
 }
 
-// On/off switches for a group across the given days, as { at (ms), state } where state is the new state.
-// Unknown and "maybe" slots are skipped, matching the server's reminder rules.
-function transitions(days, group) {
-  const result = [];
-  let previous = null;
-  for (const day of days) {
-    const data = getGroupDay(day, group);
-    if (!data) { previous = null; continue; }
-    const slots = [];
-    for (let hour = 1; hour <= 24; hour++) slots.push(...halves(data[String(hour)]));
-    let before = previous && addDay(previous.date) === day.date ? previous.last : null;
-    slots.forEach((after, slot) => {
-      if (before && before !== after && (before === 'on' || before === 'off') && (after === 'on' || after === 'off')) {
-        result.push({ at: day.timestamp * 1000 + slot * 30 * 60000, state: after });
-      }
-      before = after;
-    });
-    previous = { date: day.date, last: slots[slots.length - 1] };
-  }
-  return result;
-}
-
 function secondsUntilSlot(end, current, seconds) {
   return Math.max(0, (end * 30 - (current.hour * 60 + current.minute)) * 60 - seconds);
 }
 
-module.exports = { GROUPS, halves, kyivParts, formatTime, intervals, parseSchedule, getGroupDay, addDay, nextChange, secondsUntilSlot, transitions };
+module.exports = { GROUPS, halves, kyivParts, formatTime, intervals, parseSchedule, getGroupDay, addDay, nextChange, secondsUntilSlot };

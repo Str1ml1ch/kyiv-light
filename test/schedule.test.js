@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { halves, kyivParts, formatTime, intervals, parseSchedule, getGroupDay, addDay, nextChange, secondsUntilSlot, transitions } = require('../schedule');
+const { halves, kyivParts, formatTime, intervals, parseSchedule, getGroupDay, addDay, nextChange, secondsUntilSlot } = require('../schedule');
 
 test('nextChange merges states across midnight and counts down to the boundary', () => {
   const full = value => Object.fromEntries(Array.from({ length: 24 }, (_, i) => [i + 1, value]));
@@ -67,19 +67,4 @@ test('parse groups, dates, source warnings, and reject invalid payloads', () => 
   assert.ok(schedule.sourceError);
   assert.throws(() => parseSchedule({ fact: { data: null } }));
   assert.throws(() => parseSchedule({ fact: { data: { abc: {} } } }));
-});
-
-test('transitions lists switches across midnight and skips maybe slots', () => {
-  const full = value => Object.fromEntries(Array.from({ length: 24 }, (_, i) => [i + 1, value]));
-  const days = [
-    { date: '2026-12-01', timestamp: 1000, groups: { 'GPV1.1': { ...full('yes'), 3: 'first', 24: 'no' } } },
-    { date: '2026-12-02', timestamp: 1000 + 86400, groups: { 'GPV1.1': { ...full('yes'), 5: 'maybe' } } },
-  ];
-  assert.deepEqual(transitions(days, '1.1'), [
-    { at: 1000000 + 4 * 30 * 60000, state: 'off' },
-    { at: 1000000 + 5 * 30 * 60000, state: 'on' },
-    { at: 1000000 + 46 * 30 * 60000, state: 'off' },
-    { at: (1000 + 86400) * 1000, state: 'on' },
-  ]);
-  assert.deepEqual(transitions(days, '9.9'), []);
 });

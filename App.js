@@ -5,8 +5,6 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GROUPS, addDay, formatTime, getGroupDay, intervals, kyivParts, nextChange, parseSchedule, secondsUntilSlot } from './schedule';
-import { syncReminders } from './notifications';
-import { initNotifications, syncFavoriteTopic } from './notifications';
 
 const SCHEDULE_API_URL = process.env.EXPO_PUBLIC_SCHEDULE_API_URL || 'https://light-schedule-bzexa5bzb0ceath6.polandcentral-01.azurewebsites.net/api/schedule';
 const CHANGES_API_URL = process.env.EXPO_PUBLIC_SCHEDULE_CHANGES_API_URL || 'https://light-schedule-bzexa5bzb0ceath6.polandcentral-01.azurewebsites.net/api/changes';
@@ -353,16 +351,6 @@ export default function App() {
     selectGroup(value);
     setTab('all');
   }
-
-  useEffect(() => {
-    if (!storageReady) return;
-    initNotifications().then(() => syncFavoriteTopic(favorites[0] ?? null, GROUPS));
-  }, [storageReady, favorites]);
-
-  useEffect(() => {
-    if (!storageReady) return;
-    syncReminders(schedule?.days, favorites[0] ?? null);
-  }, [storageReady, schedule, favorites]);
 
   useEffect(() => {
     if (!active) return undefined;
