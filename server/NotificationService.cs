@@ -91,8 +91,10 @@ public sealed class NotificationService(
         var root = document.RootElement;
         if (!root.TryGetProperty("fact", out var fact) || !fact.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object) return;
         var localNow = TimeZoneInfo.ConvertTime(now, KyivTimeZone);
-        var start = localNow.AddMinutes(29).AddSeconds(30);
-        var end = localNow.AddMinutes(30).AddSeconds(30);
+        // Notify for every not-yet-notified change that is at most 30 minutes away. Deduplication by
+        // event key makes this safe to evaluate every minute and lets a missed tick catch up later.
+        var start = localNow;
+        var end = localNow.AddMinutes(30);
         foreach (var day in data.EnumerateObject())
         {
             if (!long.TryParse(day.Name, out var timestamp) || day.Value.ValueKind != JsonValueKind.Object) continue;
@@ -129,10 +131,11 @@ public sealed class NotificationService(
                     var after = states[slot];
                     if (before == after || before == PowerState.Unknown || after == PowerState.Unknown || before == PowerState.Maybe || after == PowerState.Maybe) continue;
                     var transition = TimeZoneInfo.ConvertTime(dayStart.AddMinutes(slot * 30), KyivTimeZone);
-                    if (transition < start || transition > end) continue;
+                    if (transition <= start || transition > end) continue;
+                    var minutes = Math.Max(1, (int)Math.Ceiling((transition - localNow).TotalMinutes));
                     var action = after == PowerState.Off ? "вимкнуть" : "увімкнуть";
                     var key = $"transition:{date:yyyyMMdd}:{group}:{slot}:{after}";
-                    await SendGroupAsync(key, group, "Нагадування про графік", $"Через 30 хвилин світло {action} (група {group}).", cancellationToken);
+                    await SendGroupAsync(key, group, "Нагадування про графік", $"Через {minutes} хв світло {action} (група {group}).", cancellationToken);
                 }
             }
         }
