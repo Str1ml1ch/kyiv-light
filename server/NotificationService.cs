@@ -19,6 +19,10 @@ public sealed class NotificationService(
     private readonly SemaphoreSlim _credentialLock = new(1, 1);
     private GoogleCredential? _credential;
 
+    public bool IsConfigured =>
+        !string.IsNullOrWhiteSpace(configuration["FIREBASE_PROJECT_ID"]) &&
+        !string.IsNullOrWhiteSpace(configuration["FIREBASE_SERVICE_ACCOUNT_JSON"]);
+
     public async Task SendGroupAsync(string eventKey, string group, string title, string body, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(configuration["FIREBASE_PROJECT_ID"]))
@@ -150,10 +154,29 @@ public sealed class NotificationService(
             if (_credential is not null) return _credential;
             var json = configuration["FIREBASE_SERVICE_ACCOUNT_JSON"]
                 ?? throw new InvalidOperationException("FIREBASE_SERVICE_ACCOUNT_JSON is not configured.");
-            _credential = CredentialFactory.FromJson<ServiceAccountCredential>(json).ToGoogleCredential().CreateScoped(Scopes);
+            _credential = CredentialFactory.FromJson<ServiceAccountCredential>(NormalizeServiceAccountJson(json))
+                .ToGoogleCredential().CreateScoped(Scopes);
             return _credential;
         }
         finally { _credentialLock.Release(); }
+    }
+
+    // Accepts the raw service-account JSON, the same JSON wrapped in quotes with escaped inner quotes
+    // (as copied from local.settings.json), or the raw JSON base64-encoded.
+    internal static string NormalizeServiceAccountJson(string value)
+    {
+        var text = value.Trim();
+        if (text.StartsWith('"') && text.EndsWith('"'))
+        {
+            try { text = JsonSerializer.Deserialize<string>(text)!.Trim(); } catch (JsonException) { }
+        }
+        if (!text.StartsWith('{'))
+        {
+            try { text = Encoding.UTF8.GetString(Convert.FromBase64String(text)).Trim(); } catch (FormatException) { }
+        }
+        if (text.StartsWith("{\\\"", StringComparison.Ordinal))
+            text = text.Replace("\\\"", "\"").Replace("\\\\", "\\");
+        return text;
     }
 
     public static string TopicFor(string group) => $"schedule_{group.Replace('.', '_')}";

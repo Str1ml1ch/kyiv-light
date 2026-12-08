@@ -57,6 +57,45 @@ public sealed class Functions(ScheduleService schedules, NotificationService not
         return response;
     }
 
+    // Manual push check. Requires the function key in production (?code=...); open locally.
+    // GET /api/test-notification?group=6.1
+    [Function("SendTestNotification")]
+    public async Task<HttpResponseData> SendTestNotification(
+        [HttpTrigger(AuthorizationLevel.Function, "get", Route = "test-notification")] HttpRequestData request,
+        CancellationToken cancellationToken)
+    {
+        var group = HttpUtility.ParseQueryString(request.Url.Query)["group"] ?? "6.1";
+        if (!System.Text.RegularExpressions.Regex.IsMatch(group, "^[1-6]\\.[12]$"))
+        {
+            var invalid = request.CreateResponse(HttpStatusCode.BadRequest);
+            await invalid.WriteAsJsonAsync(new { error = "group must be one of 1.1 … 6.2." }, cancellationToken);
+            return invalid;
+        }
+
+        if (!notifications.IsConfigured)
+        {
+            var missing = request.CreateResponse(HttpStatusCode.ServiceUnavailable);
+            await missing.WriteAsJsonAsync(new { sent = false, error = "FIREBASE_PROJECT_ID and/or FIREBASE_SERVICE_ACCOUNT_JSON are not configured." }, cancellationToken);
+            return missing;
+        }
+
+        try
+        {
+            await notifications.SendGroupAsync($"test:{Guid.NewGuid()}", group, "Тестове сповіщення",
+                $"Перевірка сповіщень для групи {group}.", cancellationToken);
+            var ok = request.CreateResponse(HttpStatusCode.OK);
+            await ok.WriteAsJsonAsync(new { sent = true, group, topic = NotificationService.TopicFor(group) }, cancellationToken);
+            return ok;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Test notification for group {Group} failed.", group);
+            var failed = request.CreateResponse(HttpStatusCode.InternalServerError);
+            await failed.WriteAsJsonAsync(new { sent = false, group, error = ex.Message }, cancellationToken);
+            return failed;
+        }
+    }
+
     private static JsonElement? ParseSchedule(string? payload)
     {
         if (payload is null) return null;
